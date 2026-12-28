@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/creack/pty"
+	"github.com/samber/oops"
 	"golang.org/x/term"
 )
 
@@ -57,7 +58,7 @@ func runRuntime(ctx context.Context, bundle, bin string, interactive, terminal b
 		var err error
 		inputConsole, file, err = pty.Open()
 		if err != nil {
-			return fmt.Errorf("allocate terminal: %w", err)
+			return oops.Errorf("allocate terminal: %w", err)
 		}
 		defer inputConsole.Close()
 		defer file.Close()
@@ -74,7 +75,7 @@ func runRuntime(ctx context.Context, bundle, bin string, interactive, terminal b
 	if terminal && interactive {
 		saved, err := term.GetState(int(os.Stdin.Fd()))
 		if err != nil {
-			return fmt.Errorf("read terminal state: %w", err)
+			return oops.Errorf("read terminal state: %w", err)
 		}
 		defer term.Restore(int(os.Stdin.Fd()), saved)
 		command.Stdin = os.Stdin
@@ -83,7 +84,7 @@ func runRuntime(ctx context.Context, bundle, bin string, interactive, terminal b
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGWINCH)
 	defer signal.Stop(signals)
 	if err := command.Start(); err != nil {
-		return fmt.Errorf("start trusted runtime: %w", err)
+		return oops.Errorf("start trusted runtime: %w", err)
 	}
 	done := make(chan struct{})
 	forwarded := make(chan struct{})
@@ -113,7 +114,7 @@ func runRuntime(ctx context.Context, bundle, bin string, interactive, terminal b
 	var status *exec.ExitError
 	if errors.As(err, &status) {
 		if _, statErr := os.Stat(pidFile); statErr != nil {
-			return fmt.Errorf("container failed to start: %w", err)
+			return oops.Errorf("container failed to start: %w", err)
 		}
 		code := status.ExitCode()
 		if wait, ok := status.Sys().(syscall.WaitStatus); ok && wait.Signaled() {
@@ -121,5 +122,5 @@ func runRuntime(ctx context.Context, bundle, bin string, interactive, terminal b
 		}
 		return &exitStatus{code: code}
 	}
-	return fmt.Errorf("wait for runtime: %w", err)
+	return oops.Errorf("wait for runtime: %w", err)
 }

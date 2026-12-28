@@ -1,12 +1,12 @@
 package cmd
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 
 	"github.com/exfly/bmc"
+	"github.com/samber/oops"
 	"github.com/spf13/cobra"
 )
 
@@ -38,13 +38,13 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 				platform = runtime.GOOS
 			}
 			if platform != "linux" {
-				return fmt.Errorf("bmc run requires Linux")
+				return oops.Errorf("bmc run requires Linux")
 			}
 			if options.network != "host" {
-				return fmt.Errorf("unsupported network mode %q: only host is supported (default)", options.network)
+				return oops.Errorf("unsupported network mode %q: only host is supported (default)", options.network)
 			}
 			if options.terminal && options.interactive && !stdinIsTerminal() {
-				return fmt.Errorf("--tty requires a terminal on stdin")
+				return oops.Errorf("--tty requires a terminal on stdin")
 			}
 			options.entrypointSet = cmd.Flags().Changed("entrypoint")
 			lock, err := lockDataRoot(dataRoot)
@@ -54,7 +54,7 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 			defer lock.Close()
 			bundle, lease, err := newContainer(dataRoot)
 			if err != nil {
-				return fmt.Errorf("create private bundle: %w", err)
+				return oops.Errorf("create private bundle: %w", err)
 			}
 			defer lease.Close()
 			prepared := false
@@ -100,7 +100,7 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 	flags.BoolVarP(&options.terminal, "tty", "t", false, "Allocate a terminal")
 	flags.BoolVar(&options.readonly, "read-only", false, "Mount root filesystem read-only")
 	command.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return fmt.Errorf("%w; use bmc run [OPTIONS] IMAGE.tar [COMMAND] [ARG...]; legacy --from/-f, --to, --cmd, --build-rootfs and --terminal were removed; -t now means --tty", err)
+		return oops.Errorf("%w; use bmc run [OPTIONS] IMAGE.tar [COMMAND] [ARG...]; legacy --from/-f, --to, --cmd, --build-rootfs and --terminal were removed; -t now means --tty", err)
 	})
 	return command
 }
@@ -108,7 +108,7 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 func extractRuntime(bundle string) (string, error) {
 	raw, err := bmc.BinDataFs.ReadFile("bin/runc")
 	if err != nil {
-		return "", fmt.Errorf("read embedded runtime: %w", err)
+		return "", oops.Errorf("read embedded runtime: %w", err)
 	}
 	filename := filepath.Join(bundle, "runc")
 	err = os.WriteFile(filename, raw, 0700)
