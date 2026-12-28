@@ -68,6 +68,7 @@ if [[ "$os" == Darwin || -z "${IMAGE_TAR:-}" ]]; then
     printf '%s\n' '[integration] 检查 Docker'
     run docker info >/dev/null
 fi
+distro_images=
 if [[ -n "${IMAGE_TAR:-}" ]]; then
     IMAGE_TAR=$(absolute_file "$IMAGE_TAR")
 else
@@ -77,6 +78,15 @@ else
     run docker pull "$image"
     run docker save -o "$work/image.tar" "$image"
     IMAGE_TAR=$(absolute_file "$work/image.tar")
+    distro_images="$work/images"
+    mkdir -p "$distro_images"
+    for tag in rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
+        image="${DOCKER_REGISTRY}/library/$tag"
+        printf '[integration] 准备 %s 镜像\n' "$tag"
+        run docker pull "$image"
+        run docker save -o "$distro_images/${tag/:/-}.tar" "$image"
+        absolute_file "$distro_images/${tag/:/-}.tar" >/dev/null
+    done
 fi
 if [[ -n "${BMC_BIN:-}" ]]; then
     BMC_BIN=$(absolute_file "$BMC_BIN")
@@ -84,14 +94,17 @@ if [[ -n "${BMC_BIN:-}" ]]; then
 fi
 
 GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX-https://gh-proxy.org/}
-executor=(bash -s -- "$root" "$IMAGE_TAR" "${BMC_BIN:-}" "$work" "$GITHUB_RELEASE_PROXY_PREFIX")
+executor=(bash -s -- "$root" "$IMAGE_TAR" "${BMC_BIN:-}" "$work" "$GITHUB_RELEASE_PROXY_PREFIX" "$distro_images")
 if [[ "$os" == Darwin ]]; then
     container="bmc-integration-${work##*/}"
     executor=(docker run --rm -i --name "$container" --privileged --user 0:0
         --mount "type=bind,src=$root,dst=/src,readonly"
-        --mount "type=bind,src=$IMAGE_TAR,dst=/image.tar,readonly"
-        -v bmc-go-cache:/tmp/gocache
-        golang:1.25 bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX")
+        --mount "type=bind,src=$IMAGE_TAR,dst=/image.tar,readonly")
+    if [[ -n "$distro_images" ]]; then
+        executor+=(--mount "type=bind,src=$distro_images,dst=/images,readonly")
+    fi
+    executor+=(-v bmc-go-cache:/tmp/gocache
+        golang:1.25 bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}")
 fi
 printf '%s\n' '[integration] 在 Linux root 环境编译并运行集成测试'
 # BMC/runc 会创建独立会话，Linux 中断时需等原测试完成清理。
@@ -111,7 +124,7 @@ if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
     export GOCACHE=/tmp/gocache/go-cache
 fi
 
-export IMAGE_TAR=$2 BMC_BIN=$3
+export IMAGE_TAR=$2 BMC_BIN=$3 BMC_DISTRO_IMAGES=$6
 GITHUB_RELEASE_PROXY_PREFIX=$5
 mkdir -p "$4/source"
 cp -R "$1/." "$4/source/"
