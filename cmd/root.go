@@ -4,7 +4,7 @@ Copyright © 2022 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -26,7 +26,7 @@ to quickly create a Cobra application.`,
 	// has an action associated with it:
 	// Run: func(cmd *cobra.Command, args []string) { },
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		log.Println(bmc.Version)
+		slog.Info(bmc.Version)
 		return nil
 	},
 	Version: bmc.Version,

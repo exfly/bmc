@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestEnvironment(t *testing.T) {
@@ -41,9 +43,7 @@ func TestEnvironment(t *testing.T) {
 	t.Run("missing_host_variable", func(t *testing.T) {
 		s := newSuite(t).variant(t, map[string]any{"Env": []string{"BMC_INTEGRATION_UNSET=image"}})
 		t.Setenv("BMC_INTEGRATION_UNSET", "temporary")
-		if err := os.Unsetenv("BMC_INTEGRATION_UNSET"); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Unsetenv("BMC_INTEGRATION_UNSET"))
 		s.run(t, []string{"-e", "BMC_INTEGRATION_UNSET"}, "", "/bin/sh", "-c", `printf '%s' "${BMC_INTEGRATION_UNSET-unset}"`).check(t, 0, "unset")
 	})
 	t.Run("missing_file", func(t *testing.T) {

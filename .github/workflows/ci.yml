@@ -19,10 +19,17 @@ jobs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: go.mod
+    - name: Install golangci-lint
+      uses: golangci/golangci-lint-action@v9
+      with:
+        version: v2.14.0
+        install-only: true
+    - name: Static correctness checks
+      run: golangci-lint config verify && bash scripts/lint.sh
     - name: Unit tests and coverage gate
       run: bash scripts/test.sh
     - name: Test entrypoint scripts
-      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh
+      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/lint_test.sh
     - name: Real runc integration without Docker socket
       timeout-minutes: 12
       run: sudo env PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" GOPATH="$(go env GOPATH)" GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)" GITHUB_RELEASE_PROXY_PREFIX='' DOCKER_REGISTRY=docker.io bash scripts/test-integration.sh

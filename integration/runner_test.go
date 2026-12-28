@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
@@ -50,17 +51,13 @@ type result struct {
 
 func (r result) checkCode(t *testing.T, want int) {
 	t.Helper()
-	if r.code != want {
-		t.Fatalf("exit = %d, want %d\nstdout: %s\nstderr: %s", r.code, want, r.stdout, r.stderr)
-	}
+	require.Equal(t, want, r.code, "exit = %d, want %d\nstdout: %s\nstderr: %s", r.code, want, r.stdout, r.stderr)
 }
 
 func (r result) check(t *testing.T, code int, stdout string) {
 	t.Helper()
 	r.checkCode(t, code)
-	if r.stdout != stdout {
-		t.Fatalf("stdout = %q, want %q; stderr: %s", r.stdout, stdout, r.stderr)
-	}
+	require.Equal(t, stdout, r.stdout, "stdout = %q, want %q; stderr: %s", r.stdout, stdout, r.stderr)
 }
 
 type running struct {
@@ -155,7 +152,7 @@ func (s suite) startIO(t *testing.T, options []string, stdin *os.File, terminal 
 	})
 	if err := p.cmd.Start(); err != nil {
 		close(p.done)
-		t.Fatalf("start %q: %v", argv, err)
+		require.FailNowf(t, "command failed to start", "start %q: %v", argv, err)
 	}
 	go func() {
 		p.err = p.cmd.Wait()
@@ -170,15 +167,15 @@ func (s suite) run(t *testing.T, options []string, input string, args ...string)
 	t.Helper()
 	// 用文件提供 stdin，避免 exec 的输入复制 goroutine 在失败时阻塞。
 	stdin, err := os.CreateTemp(t.TempDir(), "stdin")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { stdin.Close() })
-	if _, err := io.WriteString(stdin, input); err != nil {
-		t.Fatal(err)
+	{
+		_, err := io.WriteString(stdin, input)
+		require.NoError(t, err)
 	}
-	if _, err := stdin.Seek(0, 0); err != nil {
-		t.Fatal(err)
+	{
+		_, err := stdin.Seek(0, 0)
+		require.NoError(t, err)
 	}
 	return s.startIO(t, options, stdin, false, args...).wait(t)
 }
@@ -189,14 +186,10 @@ func (p *running) wait(t *testing.T) result {
 	if p.readDone != nil {
 		<-p.readDone
 	}
-	if p.ctx.Err() != nil {
-		t.Fatalf("command timed out: %v\nstdout: %s\nstderr: %s", p.ctx.Err(), p.stdout.text(), p.stderr.text())
-	}
+	require.NoError(t, p.ctx.Err(), "command timed out: %v\nstdout: %s\nstderr: %s", p.ctx.Err(), p.stdout.text(), p.stderr.text())
 	if p.err != nil {
 		var exit *exec.ExitError
-		if !errors.As(p.err, &exit) {
-			t.Fatalf("wait: %v", p.err)
-		}
+		require.ErrorAs(t, p.err, &exit, "wait: %v", p.err)
 	}
 	return result{p.cmd.ProcessState.ExitCode(), p.stdout.text(), p.stderr.text()}
 }
@@ -211,9 +204,9 @@ func (p *running) await(t *testing.T, want string) {
 		}
 		select {
 		case <-p.ctx.Done():
-			t.Fatalf("waiting for %q: %v; output: %s", want, p.ctx.Err(), p.stdout.text())
+			require.FailNowf(t, "command timed out", "waiting for %q: %v; output: %s", want, p.ctx.Err(), p.stdout.text())
 		case <-p.done:
-			t.Fatalf("exited before %q; stdout: %s; stderr: %s", want, p.stdout.text(), p.stderr.text())
+			require.FailNowf(t, "command exited early", "exited before %q; stdout: %s; stderr: %s", want, p.stdout.text(), p.stderr.text())
 		case <-ticker.C:
 		}
 	}

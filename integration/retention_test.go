@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRetention(t *testing.T) {
@@ -16,9 +18,8 @@ func TestRetention(t *testing.T) {
 			s.run(t, nil, "", "/bin/sh", "-c", "echo retained > /bmc-retained; exit "+strconv.Itoa(code)).checkCode(t, code)
 			id := s.onlyID(t)
 			raw, err := os.ReadFile(filepath.Join(s.dataRoot, id, "rootfs", "bmc-retained"))
-			if err != nil || string(raw) != "retained\n" {
-				t.Fatalf("retained layer = %q, %v", raw, err)
-			}
+			require.NoError(t, err, "retained layer = %q, %v", raw, err)
+			require.Equal(t, "retained\n", string(raw), "retained layer = %q, %v", raw, err)
 		})
 	}
 	for _, tc := range []struct {
@@ -29,8 +30,9 @@ func TestRetention(t *testing.T) {
 		t.Run("auto_remove_"+tc.name, func(t *testing.T) {
 			s := newSuite(t)
 			s.run(t, []string{"--rm"}, "", tc.args...).checkCode(t, tc.code)
-			if ids := s.ids(t); len(ids) != 0 {
-				t.Fatalf("retained IDs: %v", ids)
+			{
+				ids := s.ids(t)
+				require.Empty(t, ids, "retained IDs: %v", ids)
 			}
 		})
 	}

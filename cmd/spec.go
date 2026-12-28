@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/csv"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,13 +14,15 @@ import (
 	"github.com/exfly/bmc"
 	"github.com/moby/sys/user"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
+	"github.com/samber/oops"
+	"golang.org/x/term"
 )
 
 func stringToMount(value string) (spec.Mount, error) {
 	mount := spec.Mount{Type: "bind", Options: []string{"rbind", "rw"}}
 	fields, err := csv.NewReader(strings.NewReader(value)).Read()
 	if err != nil {
-		return mount, fmt.Errorf("invalid mount: %w", err)
+		return mount, oops.Errorf("invalid mount: %w", err)
 	}
 	seen := map[string]bool{}
 	for _, field := range fields {
@@ -35,7 +36,7 @@ func stringToMount(value string) (spec.Mount, error) {
 			mount.Destination = val
 		case "type":
 			if val != "bind" {
-				return mount, fmt.Errorf("only bind mounts are supported")
+				return mount, oops.Errorf("only bind mounts are supported")
 			}
 		case "readonly", "ro":
 			key = "readonly"
@@ -43,32 +44,32 @@ func stringToMount(value string) (spec.Mount, error) {
 			if hasValue {
 				ro, err = strconv.ParseBool(val)
 				if err != nil {
-					return mount, fmt.Errorf("invalid readonly value")
+					return mount, oops.Errorf("invalid readonly value")
 				}
 			}
 			if ro {
 				mount.Options[1] = "ro"
 			}
 		default:
-			return mount, fmt.Errorf("unsupported mount field %q", key)
+			return mount, oops.Errorf("unsupported mount field %q", key)
 		}
 		if seen[key] {
-			return mount, fmt.Errorf("duplicate mount field %q", key)
+			return mount, oops.Errorf("duplicate mount field %q", key)
 		}
 		seen[key] = true
 		if key != "readonly" && (!hasValue || val == "") {
-			return mount, fmt.Errorf("mount field %q requires a value", key)
+			return mount, oops.Errorf("mount field %q requires a value", key)
 		}
 	}
 	if mount.Source == "" || !path.IsAbs(mount.Destination) || path.Clean(mount.Destination) != mount.Destination || mount.Destination == "/" {
-		return mount, fmt.Errorf("bind source and absolute non-root target are required")
+		return mount, oops.Errorf("bind source and absolute non-root target are required")
 	}
 	mount.Source, err = filepath.Abs(mount.Source)
 	if err != nil {
 		return mount, err
 	}
 	if _, err = os.Stat(mount.Source); err != nil {
-		return mount, fmt.Errorf("bind source must exist: %w", err)
+		return mount, oops.Errorf("bind source must exist: %w", err)
 	}
 	return mount, nil
 }
@@ -76,18 +77,18 @@ func stringToMount(value string) (spec.Mount, error) {
 func volumeMount(value string) (spec.Mount, error) {
 	parts := strings.Split(value, ":")
 	if len(parts) < 2 || len(parts) > 3 || !filepath.IsAbs(parts[0]) {
-		return spec.Mount{}, fmt.Errorf("only absolute host-path bind volumes are supported")
+		return spec.Mount{}, oops.Errorf("only absolute host-path bind volumes are supported")
 	}
 	mode := "rw"
 	if len(parts) == 3 {
 		mode = parts[2]
 	}
 	if mode != "ro" && mode != "rw" {
-		return spec.Mount{}, fmt.Errorf("unsupported volume mode %q", mode)
+		return spec.Mount{}, oops.Errorf("unsupported volume mode %q", mode)
 	}
 	// 先校验目标，避免参数错误时创建宿主目录。
 	if !path.IsAbs(parts[1]) || path.Clean(parts[1]) != parts[1] || parts[1] == "/" {
-		return spec.Mount{}, fmt.Errorf("volume target must be an absolute non-root path")
+		return spec.Mount{}, oops.Errorf("volume target must be an absolute non-root path")
 	}
 	if _, err := os.Stat(parts[0]); os.IsNotExist(err) {
 		if err := os.MkdirAll(parts[0], 0755); err != nil {
@@ -105,10 +106,10 @@ func mergeEnv(image, files, values []string) ([]string, error) {
 	set := func(value string) error {
 		key, _, hasValue := strings.Cut(value, "=")
 		if key == "" || strings.ContainsAny(key, "\x00\r\n") {
-			return fmt.Errorf("invalid environment variable name")
+			return oops.Errorf("invalid environment variable name")
 		}
 		if strings.ContainsRune(value, 0) {
-			return fmt.Errorf("environment contains NUL")
+			return oops.Errorf("environment contains NUL")
 		}
 		if !hasValue {
 			host, ok := os.LookupEnv(key)
@@ -137,7 +138,7 @@ func mergeEnv(image, files, values []string) ([]string, error) {
 	for _, name := range files {
 		file, err := os.Open(name)
 		if err != nil {
-			return nil, fmt.Errorf("open env file: %w", err)
+			return nil, oops.Errorf("open env file: %w", err)
 		}
 		scanner := bufio.NewScanner(file)
 		for scanner.Scan() {
@@ -198,14 +199,34 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	config.Process.Args = append(append([]string{}, entrypoint...), defaults...)
 	if len(config.Process.Args) == 0 || config.Process.Args[0] == "" {
-		return fmt.Errorf("no container command specified")
+		return oops.Errorf("no container command specified")
 	}
 	for _, arg := range config.Process.Args {
 		if strings.ContainsRune(arg, 0) {
-			return fmt.Errorf("command contains NUL")
+			return oops.Errorf("command contains NUL")
 		}
 	}
 	config.Process.Terminal = options.terminal
+	if options.terminal {
+		console := os.Stdin
+		if !options.interactive {
+			console = nil
+			for _, host := range []*os.File{os.Stdout, os.Stderr, os.Stdin} {
+				if term.IsTerminal(int(host.Fd())) {
+					console = host
+					break
+				}
+			}
+		}
+		if console != nil {
+			width, height, err := term.GetSize(int(console.Fd()))
+			if err != nil {
+				return oops.Errorf("read terminal size: %w", err)
+			}
+			// runc 首次转发窗口尺寸发生在启动后，初始尺寸必须写进 OCI 配置。
+			config.Process.ConsoleSize = &spec.Box{Height: uint(height), Width: uint(width)}
+		}
+	}
 	config.Process.Cwd = image.Config.WorkingDir
 	if config.Process.Cwd == "" {
 		config.Process.Cwd = "/"
@@ -214,7 +235,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 		config.Process.Cwd = options.workdir
 	}
 	if !path.IsAbs(config.Process.Cwd) || strings.ContainsRune(config.Process.Cwd, 0) {
-		return fmt.Errorf("working directory must be absolute")
+		return oops.Errorf("working directory must be absolute")
 	}
 	root, err := os.OpenRoot(filepath.Join(bundle, "rootfs"))
 	if err != nil {
@@ -223,10 +244,10 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	defer root.Close()
 	cwd, err := containerPath(root, config.Process.Cwd)
 	if err != nil {
-		return fmt.Errorf("resolve working directory: %w", err)
+		return oops.Errorf("resolve working directory: %w", err)
 	}
 	if err = root.MkdirAll(cwd, 0755); err != nil {
-		return fmt.Errorf("create working directory: %w", err)
+		return oops.Errorf("create working directory: %w", err)
 	}
 	username := image.Config.User
 	if options.user != "" {
@@ -234,7 +255,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	passwdPath, err := containerPath(root, "/etc/passwd")
 	if err != nil {
-		return fmt.Errorf("resolve container passwd: %w", err)
+		return oops.Errorf("resolve container passwd: %w", err)
 	}
 	passwd, _ := root.Open(passwdPath)
 	if passwd != nil {
@@ -242,7 +263,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	groupPath, err := containerPath(root, "/etc/group")
 	if err != nil {
-		return fmt.Errorf("resolve container group: %w", err)
+		return oops.Errorf("resolve container group: %w", err)
 	}
 	group, _ := root.Open(groupPath)
 	if group != nil {
@@ -260,7 +281,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 		account, err = user.GetExecUser(username, nil, passwd, group)
 	}
 	if err != nil {
-		return fmt.Errorf("resolve container user: %w", err)
+		return oops.Errorf("resolve container user: %w", err)
 	}
 	if account.Home == "" {
 		account.Home = "/"
@@ -282,24 +303,24 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	addMount := func(mount spec.Mount) error {
 		resolved, err := containerPath(root, mount.Destination)
 		if err != nil {
-			return fmt.Errorf("resolve mount target %q: %w", mount.Destination, err)
+			return oops.Errorf("resolve mount target %q: %w", mount.Destination, err)
 		}
 		mount.Destination = path.Join("/", filepath.ToSlash(resolved))
 		if mount.Destination == "/" {
-			return fmt.Errorf("mount target must not resolve to container root")
+			return oops.Errorf("mount target must not resolve to container root")
 		}
 		if targets[mount.Destination] {
-			return fmt.Errorf("duplicate mount target %q", mount.Destination)
+			return oops.Errorf("duplicate mount target %q", mount.Destination)
 		}
 		// 不在已有挂载内创建目标，也不覆盖前序挂载。
 		for _, previous := range config.Mounts {
 			resolved, err := containerPath(root, previous.Destination)
 			if err != nil {
-				return fmt.Errorf("resolve previous mount target %q: %w", previous.Destination, err)
+				return oops.Errorf("resolve previous mount target %q: %w", previous.Destination, err)
 			}
 			previousTarget := path.Join("/", filepath.ToSlash(resolved))
 			if previousTarget == "/" || mount.Destination == previousTarget || strings.HasPrefix(mount.Destination, previousTarget+"/") || strings.HasPrefix(previousTarget, mount.Destination+"/") {
-				return fmt.Errorf("overlapping mount targets %q and %q", previousTarget, mount.Destination)
+				return oops.Errorf("overlapping mount targets %q and %q", previousTarget, mount.Destination)
 			}
 		}
 		targets[mount.Destination] = true
@@ -326,7 +347,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate container launcher: %w", err)
+		return oops.Errorf("locate container launcher: %w", err)
 	}
 	// 根目录不允许用户 bind，避免启动器挂载在用户源目录内创建文件。
 	launcher := "/.bmc-exec-" + filepath.Base(bundle)
@@ -338,7 +359,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	for _, name := range []string{"hosts", "resolv.conf"} {
 		resolved, err := containerPath(root, "/etc/"+name)
 		if err != nil {
-			return fmt.Errorf("resolve network mount target: %w", err)
+			return oops.Errorf("resolve network mount target: %w", err)
 		}
 		target := path.Join("/", filepath.ToSlash(resolved))
 		if !targets[target] {

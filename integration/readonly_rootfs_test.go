@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadonlyRootfs(t *testing.T) {
@@ -22,8 +24,7 @@ func TestReadonlyRootfs(t *testing.T) {
 		source := t.TempDir()
 		s.run(t, []string{"--read-only", "-v", source + ":/data"}, "", "/bin/sh", "-c", "! touch /bmc-new && echo bind > /data/new").checkCode(t, 0)
 		raw, err := os.ReadFile(filepath.Join(source, "new"))
-		if err != nil || string(raw) != "bind\n" {
-			t.Fatalf("bind = %q, %v", raw, err)
-		}
+		require.NoError(t, err, "bind = %q, %v", raw, err)
+		require.Equal(t, "bind\n", string(raw), "bind = %q, %v", raw, err)
 	})
 }

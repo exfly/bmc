@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"bytes"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,12 +15,31 @@ import (
 
 func TestRootPreRun(t *testing.T) {
 	var output bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&output)
-	t.Cleanup(func() { log.SetOutput(old) })
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	t.Setenv("BMC_TEST_LOG_SENTINEL", "safe-test-marker")
 	require.NoError(t, rootCmd.PersistentPreRunE(rootCmd, nil))
+	require.Contains(t, output.String(), "level=INFO")
 	require.Contains(t, output.String(), bmc.Version)
+	require.NotContains(t, output.String(), "BMC_TEST_LOG_SENTINEL")
+	require.NotContains(t, output.String(), "safe-test-marker")
 	require.Equal(t, bmc.Version, rootCmd.Version)
+}
+
+func TestRootPreRunStderr(t *testing.T) {
+	if os.Getenv("BMC_TEST_ROOT_STDERR") == "1" {
+		require.NoError(t, rootCmd.PersistentPreRunE(rootCmd, nil))
+		return
+	}
+	t.Setenv("BMC_TEST_ROOT_STDERR", "1")
+	process := exec.Command(os.Args[0], "-test.run=^TestRootPreRunStderr$")
+	var stderr bytes.Buffer
+	process.Stderr = &stderr
+	stdout, err := process.Output()
+	require.NoError(t, err)
+	require.NotContains(t, string(stdout), bmc.Version)
+	require.Contains(t, stderr.String(), "INFO "+bmc.Version)
 }
 
 func TestExecute(t *testing.T) {

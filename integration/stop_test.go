@@ -4,6 +4,8 @@ package integration_test
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestStop(t *testing.T) {
@@ -36,21 +38,15 @@ func TestStop(t *testing.T) {
 			s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		}
 		ids := s.ids(t)
-		if len(ids) != 2 {
-			t.Fatalf("IDs = %v", ids)
-		}
+		require.Len(t, ids, 2, "IDs = %v", ids)
 		s.lifecycle(t, "stop", ids...).checkCode(t, 0)
-		if len(s.ids(t)) != 2 {
-			t.Fatal("stop removed containers")
-		}
+		require.Len(t, s.ids(t), 2, "stop removed containers")
 	})
 	t.Run("invalid_id_preserves_valid", func(t *testing.T) {
 		s := newSuite(t)
 		s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		id := s.onlyID(t)
 		s.lifecycle(t, "stop", "../bad").checkCode(t, 125)
-		if s.onlyID(t) != id {
-			t.Fatal("invalid stop changed state")
-		}
+		require.Equal(t, id, s.onlyID(t), "invalid stop changed state")
 	})
 }

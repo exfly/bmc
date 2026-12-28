@@ -3,8 +3,9 @@
 package integration_test
 
 import (
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPositionalArguments(t *testing.T) {
@@ -16,31 +17,21 @@ func TestPositionalArguments(t *testing.T) {
 		s := newSuite(t)
 		r := s.lifecycle(t, "run")
 		r.checkCode(t, 125)
-		if !strings.Contains(r.stderr, "requires at least 1 arg(s), only received 0") {
-			t.Fatalf("missing argument diagnostic: %s", r.stderr)
-		}
-		if len(s.ids(t)) != 0 {
-			t.Fatal("created container")
-		}
+		require.Contains(t, r.stderr, "requires at least 1 arg(s), only received 0", "missing argument diagnostic: %s", r.stderr)
+		require.Empty(t, s.ids(t), "created container")
 	})
 	t.Run("unknown_option_before_image", func(t *testing.T) {
 		s := newSuite(t)
 		r := s.run(t, []string{"--not-supported"}, "", "/bin/true")
 		r.checkCode(t, 125)
-		if r.stderr == "" {
-			t.Fatal("missing diagnostic")
-		}
-		if len(s.ids(t)) != 0 {
-			t.Fatal("created container")
-		}
+		require.NotEmpty(t, r.stderr, "missing diagnostic")
+		require.Empty(t, s.ids(t), "created container")
 	})
 	for _, flag := range []string{"--from", "--to", "--cmd", "--build-rootfs", "--terminal", "--detach", "--name"} {
 		t.Run("reject_"+flag, func(t *testing.T) {
 			s := newSuite(t)
 			s.run(t, []string{flag}, "", "/bin/true").checkCode(t, 125)
-			if len(s.ids(t)) != 0 {
-				t.Fatal("created container")
-			}
+			require.Empty(t, s.ids(t), "created container")
 		})
 	}
 }

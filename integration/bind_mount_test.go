@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestBindMount(t *testing.T) {
@@ -35,11 +37,10 @@ func TestBindMount(t *testing.T) {
 				s.run(t, options, "", "/bin/sh", "-c", script).check(t, 0, "fixture")
 				raw, err := os.ReadFile(filepath.Join(source, "new"))
 				if readonly {
-					if !os.IsNotExist(err) {
-						t.Fatalf("read-only side effect: %v", err)
-					}
-				} else if err != nil || string(raw) != "changed" {
-					t.Fatalf("write = %q, %v", raw, err)
+					require.ErrorIs(t, err, os.ErrNotExist, "read-only side effect: %v", err)
+				} else {
+					require.NoError(t, err, "write = %q, %v", raw, err)
+					require.Equal(t, "changed", string(raw), "write = %q, %v", raw, err)
 				}
 			})
 		}
@@ -61,8 +62,9 @@ func TestBindMount(t *testing.T) {
 				options = append(options, "-v", source+":"+target)
 			}
 			s.run(t, options, "", "/bin/sh", "-c", "touch /data/should-not-exist").checkCode(t, 125)
-			if _, err := os.Stat(filepath.Join(source, "should-not-exist")); !os.IsNotExist(err) {
-				t.Fatalf("invalid mount side effect: %v", err)
+			{
+				_, err := os.Stat(filepath.Join(source, "should-not-exist"))
+				require.ErrorIs(t, err, os.ErrNotExist, "invalid mount side effect: %v", err)
 			}
 		})
 	}

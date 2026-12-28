@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/samber/oops"
 	"github.com/spf13/cobra"
 )
 
@@ -38,7 +39,7 @@ func privateDirectory(path string) error {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || info.Mode().Perm() != 0700 || !ok || stat.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("%s must be a private directory owned by the current user (0700)", path)
+		return oops.Errorf("%s must be a private directory owned by the current user (0700)", path)
 	}
 	return nil
 }
@@ -62,7 +63,7 @@ func lockFile(path string, nonblock bool) (*os.File, error) {
 
 func lockDataRoot(root string) (*os.File, error) {
 	if !filepath.IsAbs(root) {
-		return nil, fmt.Errorf("--data-root must be absolute")
+		return nil, oops.Errorf("--data-root must be absolute")
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
@@ -76,7 +77,7 @@ func lockDataRoot(root string) (*os.File, error) {
 func readMetadata(root, id string) (containerMetadata, error) {
 	var metadata containerMetadata
 	if !validContainerID(id) {
-		return metadata, fmt.Errorf("invalid container ID %q", id)
+		return metadata, oops.Errorf("invalid container ID %q", id)
 	}
 	bundle := filepath.Join(root, id)
 	if err := privateDirectory(bundle); err != nil {
@@ -90,7 +91,7 @@ func readMetadata(root, id string) (containerMetadata, error) {
 		return metadata, err
 	}
 	if metadata.Version != 1 || metadata.ID != id || (metadata.Status != "running" && metadata.Status != "exited") {
-		return metadata, fmt.Errorf("invalid metadata for container %s", id)
+		return metadata, oops.Errorf("invalid metadata for container %s", id)
 	}
 	return metadata, nil
 }
@@ -137,7 +138,7 @@ func trustedRuntime(deps runDependencies, dir string) (string, error) {
 	}
 	bin, err := extract(dir)
 	if err == nil && !filepath.IsAbs(bin) {
-		err = fmt.Errorf("runtime path must be absolute")
+		err = oops.Errorf("runtime path must be absolute")
 	}
 	return bin, err
 }
@@ -146,7 +147,7 @@ func runtimeCommand(ctx context.Context, bin, bundle string, args ...string) ([]
 	command := exec.CommandContext(ctx, bin, append([]string{"--root", filepath.Join(bundle, "state")}, args...)...)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		return output, fmt.Errorf("runc %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+		return output, oops.Errorf("runc %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
 	}
 	return output, nil
 }
@@ -155,7 +156,7 @@ func runtimeCommand(ctx context.Context, bin, bundle string, args ...string) ([]
 func containerState(ctx context.Context, bin, bundle string) (string, error) {
 	stateDir := filepath.Join(bundle, "state")
 	if info, err := os.Lstat(stateDir); err == nil && !info.IsDir() {
-		return "", fmt.Errorf("invalid runtime state directory")
+		return "", oops.Errorf("invalid runtime state directory")
 	}
 	raw, err := runtimeCommand(ctx, bin, bundle, "state", filepath.Base(bundle))
 	if err != nil {
@@ -171,16 +172,16 @@ func containerState(ctx context.Context, bin, bundle string) (string, error) {
 		Status string `json:"status"`
 	}
 	if err = json.Unmarshal(raw, &state); err != nil {
-		return "", fmt.Errorf("invalid runc state: %w", err)
+		return "", oops.Errorf("invalid runc state: %w", err)
 	}
 	if state.ID != filepath.Base(bundle) {
-		return "", fmt.Errorf("runc state ID mismatch")
+		return "", oops.Errorf("runc state ID mismatch")
 	}
 	switch state.Status {
 	case "running", "created", "paused", "stopped":
 		return state.Status, nil
 	}
-	return "", fmt.Errorf("unknown runc status %q", state.Status)
+	return "", oops.Errorf("unknown runc status %q", state.Status)
 }
 
 func waitStopped(ctx context.Context, bin, bundle string, timeout time.Duration) (bool, error) {
@@ -232,7 +233,7 @@ func stopContainer(ctx context.Context, bin, bundle string, timeout time.Duratio
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("container is still starting; retry stop")
+			return oops.Errorf("container is still starting; retry stop")
 		}
 		select {
 		case <-ctx.Done():
@@ -255,7 +256,7 @@ func stopContainer(ctx context.Context, bin, bundle string, timeout time.Duratio
 		return err
 	}
 	if !stopped {
-		return fmt.Errorf("runtime did not confirm container stopped")
+		return oops.Errorf("runtime did not confirm container stopped")
 	}
 	return nil
 }
@@ -266,14 +267,14 @@ func removeContainer(ctx context.Context, bin, bundle string) error {
 		return err
 	}
 	if active {
-		return fmt.Errorf("container is active")
+		return oops.Errorf("container is active")
 	}
 	state, err := containerState(ctx, bin, bundle)
 	if err != nil {
 		return err
 	}
 	if state != "stopped" && state != "absent" {
-		return fmt.Errorf("container is active")
+		return oops.Errorf("container is active")
 	}
 	if state != "absent" {
 		if _, err = runtimeCommand(ctx, bin, bundle, "delete", filepath.Base(bundle)); err != nil {
@@ -284,7 +285,7 @@ func removeContainer(ctx context.Context, bin, bundle string) error {
 			return err
 		}
 		if state != "absent" {
-			return fmt.Errorf("runtime did not confirm container deleted")
+			return oops.Errorf("runtime did not confirm container deleted")
 		}
 	}
 	return os.RemoveAll(bundle)
@@ -308,7 +309,7 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 	}
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		if timeout < 0 {
-			return fmt.Errorf("stop timeout must be non-negative")
+			return oops.Errorf("stop timeout must be non-negative")
 		}
 		lock, err := lockDataRoot(root)
 		if err != nil {
@@ -368,7 +369,7 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 		}
 		for _, id := range args {
 			if _, err := readMetadata(root, id); err != nil {
-				return fmt.Errorf("container %s: %w", id, err)
+				return oops.Errorf("container %s: %w", id, err)
 			}
 			bundle := filepath.Join(root, id)
 			ctx, cancel := context.WithTimeout(cmd.Context(), time.Duration(timeout)*time.Second+15*time.Second)
@@ -379,7 +380,7 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 			}
 			cancel()
 			if err != nil {
-				return fmt.Errorf("container %s: %w", id, err)
+				return oops.Errorf("container %s: %w", id, err)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), id)
 		}
@@ -432,7 +433,7 @@ func finishContainer(root, bundle, bin string, autoRemove bool, runErr error) er
 			return err
 		}
 		if !stopped {
-			return fmt.Errorf("runtime did not confirm container stopped")
+			return oops.Errorf("runtime did not confirm container stopped")
 		}
 	}
 	metadata.Status = "exited"

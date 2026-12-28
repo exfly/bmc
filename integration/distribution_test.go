@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDistributionOSRelease(t *testing.T) {
@@ -17,16 +19,13 @@ func TestDistributionOSRelease(t *testing.T) {
 		t.Run(image.name, func(t *testing.T) {
 			s := newSuite(t)
 			s.image = filepath.Join(directory, image.name+".tar")
-			if info, err := os.Stat(s.image); err != nil {
-				t.Fatal(err)
-			} else if !info.Mode().IsRegular() || info.Size() == 0 {
-				t.Fatalf("distribution image is not a nonempty regular file: %s", s.image)
-			}
+			info, err := os.Stat(s.image)
+			require.NoError(t, err)
+			require.True(t, info.Mode().IsRegular(), "distribution image is not a nonempty regular file: %s", s.image)
+			require.NotZero(t, info.Size(), "distribution image is not a nonempty regular file: %s", s.image)
 			r := s.run(t, []string{"--rm"}, "", "cat", "/etc/os-release")
 			r.checkCode(t, 0)
-			if err := validateDistributionOSRelease(r.stdout, image.id, image.version); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, validateDistributionOSRelease(r.stdout, image.id, image.version))
 		})
 	}
 }

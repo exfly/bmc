@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/containerd/containerd/archive"
 	"github.com/containerd/containerd/archive/compression"
+	"github.com/samber/oops"
 )
 
 type Manifest struct {
@@ -46,7 +46,7 @@ func archiveName(name string) bool {
 func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, error) {
 	file, err := os.Open(filename)
 	if err != nil {
-		return nil, fmt.Errorf("open Docker save archive: %w", err)
+		return nil, oops.Errorf("open Docker save archive: %w", err)
 	}
 	defer file.Close()
 	origin := filepath.Join(bundle, "origin")
@@ -65,14 +65,14 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 			break
 		}
 		if nextErr != nil {
-			return nil, fmt.Errorf("read Docker save archive: %w", nextErr)
+			return nil, oops.Errorf("read Docker save archive: %w", nextErr)
 		}
 		name := strings.TrimSuffix(strings.TrimPrefix(hdr.Name, "./"), "/")
 		if name == "." && hdr.Typeflag == tar.TypeDir {
 			continue
 		}
 		if !archiveName(name) || seen[name] {
-			return nil, fmt.Errorf("invalid or duplicate archive path %q", hdr.Name)
+			return nil, oops.Errorf("invalid or duplicate archive path %q", hdr.Name)
 		}
 		seen[name] = true
 		dest := filepath.Join(origin, filepath.FromSlash(name))
@@ -93,7 +93,7 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 				err = closeErr
 			}
 		default:
-			return nil, fmt.Errorf("unsupported outer archive entry type for %q", hdr.Name)
+			return nil, oops.Errorf("unsupported outer archive entry type for %q", hdr.Name)
 		}
 		if err != nil {
 			return nil, err
@@ -101,34 +101,34 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 	}
 	raw, err := os.ReadFile(filepath.Join(origin, "manifest.json"))
 	if err != nil {
-		return nil, fmt.Errorf("Docker save manifest required: %w", err)
+		return nil, oops.Errorf("Docker save manifest required: %w", err)
 	}
 	var manifests []Manifest
 	if err = json.Unmarshal(raw, &manifests); err != nil {
-		return nil, fmt.Errorf("invalid manifest: %w", err)
+		return nil, oops.Errorf("invalid manifest: %w", err)
 	}
 	if len(manifests) != 1 {
-		return nil, fmt.Errorf("exactly one image is required, found %d", len(manifests))
+		return nil, oops.Errorf("exactly one image is required, found %d", len(manifests))
 	}
 	manifest := manifests[0]
 	for _, name := range append([]string{manifest.Config}, manifest.Layers...) {
 		if !archiveName(name) {
-			return nil, fmt.Errorf("invalid manifest reference %q", name)
+			return nil, oops.Errorf("invalid manifest reference %q", name)
 		}
 	}
 	raw, err = os.ReadFile(filepath.Join(origin, manifest.Config))
 	if err != nil {
-		return nil, fmt.Errorf("read image config: %w", err)
+		return nil, oops.Errorf("read image config: %w", err)
 	}
 	var image ManifestConfig
 	if err = json.Unmarshal(raw, &image); err != nil {
-		return nil, fmt.Errorf("invalid image config: %w", err)
+		return nil, oops.Errorf("invalid image config: %w", err)
 	}
 	if image.OS != "linux" || image.Architecture != runtime.GOARCH {
-		return nil, fmt.Errorf("image must target linux/%s, got %s/%s", runtime.GOARCH, image.OS, image.Architecture)
+		return nil, oops.Errorf("image must target linux/%s, got %s/%s", runtime.GOARCH, image.OS, image.Architecture)
 	}
 	if len(image.Config.Volumes) > 0 || len(image.Config.Healthcheck) > 0 && string(image.Config.Healthcheck) != "null" || image.Config.StopSignal != "" && image.Config.StopSignal != "SIGTERM" && image.Config.StopSignal != "15" {
-		return nil, fmt.Errorf("image volumes, healthcheck, and custom stop signals are not supported")
+		return nil, oops.Errorf("image volumes, healthcheck, and custom stop signals are not supported")
 	}
 	root := filepath.Join(bundle, "rootfs")
 	if err = os.Mkdir(root, 0755); err != nil {
@@ -137,12 +137,12 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 	for _, name := range manifest.Layers {
 		layer, openErr := os.Open(filepath.Join(origin, name))
 		if openErr != nil {
-			return nil, fmt.Errorf("open layer: %w", openErr)
+			return nil, oops.Errorf("open layer: %w", openErr)
 		}
 		stream, decompressErr := compression.DecompressStream(layer)
 		if decompressErr != nil {
 			_ = layer.Close()
-			return nil, fmt.Errorf("decompress layer: %w", decompressErr)
+			return nil, oops.Errorf("decompress layer: %w", decompressErr)
 		}
 		_, err = archive.Apply(ctx, root, stream)
 		_ = stream.Close()
@@ -151,7 +151,7 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 			err = closeErr
 		}
 		if err != nil {
-			return nil, fmt.Errorf("apply image layer: %w", err)
+			return nil, oops.Errorf("apply image layer: %w", err)
 		}
 	}
 	return &image, nil

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestExitCode(t *testing.T) {
@@ -19,9 +21,7 @@ func TestExitCode(t *testing.T) {
 	t.Run("launch_failure_125", func(t *testing.T) {
 		s := newSuite(t)
 		s.run(t, []string{"--network=bridge"}, "", "/bin/true").checkCode(t, 125)
-		if len(s.ids(t)) != 0 {
-			t.Fatal("created container")
-		}
+		require.Empty(t, s.ids(t), "created container")
 	})
 	s := newSuite(t)
 	t.Run("missing_command", func(t *testing.T) {
@@ -32,9 +32,7 @@ func TestExitCode(t *testing.T) {
 	})
 	t.Run("exec_failures_after_mounts_and_user", func(t *testing.T) {
 		source := t.TempDir()
-		if err := os.Chmod(source, 0755); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Chmod(source, 0755))
 		for _, tc := range []struct {
 			name, content string
 			mode          os.FileMode
@@ -54,9 +52,7 @@ func TestExitCode(t *testing.T) {
 		}
 		s.run(t, []string{"-v", source + ":/fixture:ro"}, "", "/fixture/missing").checkCode(t, 127)
 		s.run(t, []string{"-v", filepath.Join(source, "noexec") + ":/bin/echo:ro"}, "", "/bin/echo").checkCode(t, 126)
-		if err := os.Chmod(source, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Chmod(source, 0700))
 		s.run(t, []string{"-u", "123:456", "-v", source + ":/fixture:ro"}, "", "/fixture/interpreter").checkCode(t, 126)
 	})
 }

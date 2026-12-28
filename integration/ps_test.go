@@ -5,6 +5,8 @@ package integration_test
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPS(t *testing.T) {
@@ -14,9 +16,7 @@ func TestPS(t *testing.T) {
 		s.lifecycle(t, "ps", "-aq").check(t, 0, "")
 		r := s.lifecycle(t, "ps")
 		r.checkCode(t, 0)
-		if !strings.Contains(r.stdout, "ID") {
-			t.Fatalf("missing header: %q", r.stdout)
-		}
+		require.Contains(t, r.stdout, "ID", "missing header: %q", r.stdout)
 	})
 	t.Run("running_and_exited", func(t *testing.T) {
 		s := newSuite(t)
@@ -27,21 +27,19 @@ func TestPS(t *testing.T) {
 		r := s.lifecycle(t, "ps", "-q")
 		r.checkCode(t, 0)
 		active := strings.TrimSpace(r.stdout)
-		if active == "" || active == exited || strings.Contains(active, "\n") {
-			t.Fatalf("active IDs = %q", r.stdout)
-		}
+		require.NotEmpty(t, active, "active IDs = %q", r.stdout)
+		require.NotEqual(t, exited, active, "active IDs = %q", r.stdout)
+		require.NotContains(t, active, "\n", "active IDs = %q", r.stdout)
 		all := s.lifecycle(t, "ps", "-aq")
 		all.checkCode(t, 0)
 		ids := strings.Fields(all.stdout)
-		if len(ids) != 2 || !strings.Contains(all.stdout, active) || !strings.Contains(all.stdout, exited) {
-			t.Fatalf("all IDs = %q", all.stdout)
-		}
+		require.Len(t, ids, 2, "all IDs = %q", all.stdout)
+		require.Contains(t, all.stdout, active, "all IDs = %q", all.stdout)
+		require.Contains(t, all.stdout, exited, "all IDs = %q", all.stdout)
 		table := s.lifecycle(t, "ps", "-a")
 		table.checkCode(t, 0)
 		for _, want := range []string{active, exited, "running", "exited"} {
-			if !strings.Contains(table.stdout, want) {
-				t.Fatalf("missing %q: %s", want, table.stdout)
-			}
+			require.Contains(t, table.stdout, want, "missing %q: %s", want, table.stdout)
 		}
 		s.lifecycle(t, "stop", active).checkCode(t, 0)
 		p.wait(t).checkCode(t, 0)

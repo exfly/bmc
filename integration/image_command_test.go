@@ -2,7 +2,11 @@
 
 package integration_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestImageCommand(t *testing.T) {
 	for _, tc := range []struct {
@@ -27,9 +31,7 @@ func TestImageCommand(t *testing.T) {
 		t.Run("reject_"+tc.name, func(t *testing.T) {
 			s := newSuite(t).variant(t, tc.config)
 			s.run(t, []string{"--rm"}, "", "/bin/true").checkCode(t, 125)
-			if len(s.ids(t)) != 0 {
-				t.Fatal("failed launch retained with --rm")
-			}
+			require.Empty(t, s.ids(t), "failed launch retained with --rm")
 		})
 	}
 }
