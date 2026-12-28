@@ -52,6 +52,13 @@ if [[ "$1" == env ]]; then
 fi
 printf '%s\n' "$@" > "$TEST_RECORD/go-$1"
 printf '%s\n' "${BMC_BIN:-}" "${IMAGE_TAR:-}" > "$TEST_RECORD/env"
+printf '%s\n' "${BMC_DISTRO_IMAGES:-}" > "$TEST_RECORD/distro-env"
+if [[ "$1" == test && -n "${TEST_EXPECT_DISTROS:-}" ]]; then
+    [[ -n "${BMC_DISTRO_IMAGES:-}" ]] || { printf '缺少发行版镜像目录\n' >&2; exit 98; }
+    for image in rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
+        [[ "$(< "$BMC_DISTRO_IMAGES/${image/:/-}.tar")" == "saved $image" ]]
+    done
+fi
 printf '%s\n' "${CGO_ENABLED:-}" "${GOOS:-}" > "$TEST_RECORD/build-env"
 printf '%s\n' "${GOMODCACHE:-}" "${GOCACHE:-}" > "$TEST_RECORD/cache-env"
 printf '%s\n' "${GOSUMDB-<unset>}" "${GOPROXY-<unset>}" "${GOPATH-<unset>}" \
@@ -101,19 +108,27 @@ case "$1" in
             kill -TERM "$PPID"
             wait
         fi
-        exit "${TEST_PULL_STATUS:-0}"
+        if [[ -z "${TEST_FAIL_IMAGE:-}" || "$2" == */"$TEST_FAIL_IMAGE" ]]; then
+            exit "${TEST_PULL_STATUS:-0}"
+        fi
         ;;
-    save) printf 'saved image\n' > "$3" ;;
+    save)
+        if [[ -n "${TEST_FAIL_IMAGE:-}" && "$4" == */"$TEST_FAIL_IMAGE" ]]; then
+            exit "${TEST_SAVE_STATUS:-0}"
+        fi
+        printf 'saved %s\n' "${4##*/}" > "$3"
+        ;;
     rm) rm -rf "$TEST_RECORD/container" ;;
     run)
         cat > "$TEST_RECORD/darwin-heredoc"
         shift
-        source= image=
+        source= image= distros=
         while [[ "$1" != golang:* ]]; do
             if [[ "$1" == --mount ]]; then
                 case "$2" in
                     *,dst=/src,readonly) source=${2#type=bind,src=}; source=${source%,dst=/src,readonly} ;;
                     *,dst=/image.tar,readonly) image=${2#type=bind,src=}; image=${image%,dst=/image.tar,readonly} ;;
+                    *,dst=/images,readonly) distros=${2#type=bind,src=}; distros=${distros%,dst=/images,readonly} ;;
                 esac
                 shift
             fi
@@ -127,7 +142,8 @@ case "$1" in
         trap 'rm -rf "$TEST_RECORD/container"' EXIT
         if [[ "${TEST_RUN_STATUS:-0}" != 0 ]]; then exit "$TEST_RUN_STATUS"; fi
         unset GITHUB_RELEASE_PROXY_PREFIX
-        /bin/bash "$TEST_RECORD/darwin-heredoc" "$source" "$image" '' "$TEST_RECORD/container" "${9-}"
+        [[ "${10-}" == "${distros:+/images}" ]]
+        /bin/bash "$TEST_RECORD/darwin-heredoc" "$source" "$image" '' "$TEST_RECORD/container" "${9-}" "$distros"
         ;;
     *) printf '不允许的 Docker 命令\n' >&2; exit 99 ;;
 esac
@@ -137,7 +153,7 @@ chmod +x "$work/tools/"*
 run() {
     status=0
     rm -f "$TEST_RECORD/survived-signal" "$TEST_RECORD/test-cleanup" \
-        "$TEST_RECORD/docker-pull" "$TEST_RECORD/docker-save"
+        "$TEST_RECORD/docker-pull" "$TEST_RECORD/docker-save" "$TEST_RECORD/docker"
     (cd "$repo" && /bin/bash scripts/test-integration.sh) > "$work/output" 2>&1 || status=$?
     if [[ "$status" != "$1" ]]; then
         printf '预期退出码 %s，实际 %s\n%s\n' "$1" "$status" "$(< "$work/output")" >&2
@@ -236,6 +252,10 @@ TEST_FAIL_COMMAND=build TEST_GO_STATUS=24 BMC_BIN= run 24
 TEST_SIGNAL=build BMC_BIN= run 143
 [[ -e "$TEST_RECORD/survived-signal" && -e "$TEST_RECORD/test-cleanup" ]]
 
+# 默认入口必须准备全部真实发行版，手工单镜像模式不启用矩阵。
+TEST_EXPECT_DISTROS=1 IMAGE_TAR= run 0
+run 0
+[[ -z "$(< "$TEST_RECORD/distro-env")" ]]
 IMAGE_TAR= run 0
 TEST_PULL_STATUS=29 IMAGE_TAR= run 29
 TEST_SIGNAL=pull IMAGE_TAR= run 143
@@ -275,6 +295,10 @@ TEST_DOCKER_INFO_STATUS=37 run 37
 IMAGE_TAR= run 0
 # 两个平台的默认、自定义和空仓库值都用于完整的 pull/save 参数。
 for TEST_OS in Linux Darwin; do
+    TEST_FAIL_IMAGE=debian:13 TEST_PULL_STATUS=34 BMC_BIN= IMAGE_TAR= run 34
+    ! grep -Fxq 'golang:1.25' "$TEST_RECORD/docker"
+    TEST_FAIL_IMAGE=ubuntu:26.04 TEST_SAVE_STATUS=35 BMC_BIN= IMAGE_TAR= run 35
+    ! grep -Fxq 'golang:1.25' "$TEST_RECORD/docker"
     for registry in default docker.io ''; do
         if [[ "$registry" == default ]]; then
             unset DOCKER_REGISTRY
@@ -282,13 +306,15 @@ for TEST_OS in Linux Darwin; do
             export DOCKER_REGISTRY=$registry
         fi
         image="${DOCKER_REGISTRY:-docker.1ms.run}/library/alpine:3.20.3"
-        BMC_BIN= IMAGE_TAR= run 0
-        printf '%s\n' pull "$image" > "$work/expected"
-        cmp "$work/expected" "$TEST_RECORD/docker-pull"
-        { IFS= read -r built_bmc; IFS= read -r prepared_image; } < "$TEST_RECORD/env"
-        printf '%s\n' save -o "$prepared_image" "$image" > "$work/expected"
-        cmp "$work/expected" "$TEST_RECORD/docker-save"
+        TEST_EXPECT_DISTROS=1 BMC_BIN= IMAGE_TAR= run 0
+        [[ "$(grep -c '^pull$' "$TEST_RECORD/docker")" == 6 ]]
+        [[ "$(grep -c '^save$' "$TEST_RECORD/docker")" == 6 ]]
+        for tag in alpine:3.20.3 rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
+            [[ "$(grep -Fxc "${image%alpine:3.20.3}$tag" "$TEST_RECORD/docker")" == 2 ]]
+        done
+        ! grep -Fq docker.sock "$TEST_RECORD/docker"
         BMC_BIN= run 0
+        [[ -z "$(< "$TEST_RECORD/distro-env")" ]]
         [[ ! -e "$TEST_RECORD/docker-pull" && ! -e "$TEST_RECORD/docker-save" ]]
     done
 done
