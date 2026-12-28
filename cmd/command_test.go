@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"os"
 	"path/filepath"
@@ -27,6 +28,25 @@ func TestExtractRuntime(t *testing.T) {
 	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
 	_, err = extractRuntime(filepath.Join(bundle, "missing"))
 	require.Error(t, err)
+}
+
+func TestExtractRuntimeMissingEmbeddedFile(t *testing.T) {
+	original := bmc.BinDataFs
+	t.Cleanup(func() { bmc.BinDataFs = original })
+	bmc.BinDataFs = embed.FS{}
+
+	bin, err := extractRuntime(t.TempDir())
+	require.EqualError(t, err, "read embedded runtime: open bin/runc: file does not exist")
+	require.Empty(t, bin)
+}
+
+func TestWriteSpecMissingEmbeddedFile(t *testing.T) {
+	original := bmc.BinDataFs
+	t.Cleanup(func() { bmc.BinDataFs = original })
+	bmc.BinDataFs = embed.FS{}
+
+	bundle, image := specFixture(t)
+	require.EqualError(t, writeSpec(bundle, image, runOptions{}, nil), "open config.json: file does not exist")
 }
 
 func TestRunRuntimeInjectionErrors(t *testing.T) {

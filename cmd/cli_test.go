@@ -128,10 +128,8 @@ func TestRunRejectsUnsupported(t *testing.T) {
 	command := newTestRunCommand(t, runDependencies{platform: runtime.GOOS})
 	command.SetArgs([]string{"--network=host"})
 	require.Error(t, command.Execute())
-	if runtime.GOOS != "linux" {
-		_, err := testRunPlatform(t, archive, runtime.GOOS)
-		require.ErrorContains(t, err, "Linux")
-	}
+	_, err := testRunPlatform(t, archive, "darwin")
+	require.EqualError(t, err, "bmc run requires Linux")
 }
 
 func testRunPlatform(t *testing.T, archive, platform string) (spec.Spec, error) {

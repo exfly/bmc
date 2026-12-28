@@ -163,7 +163,7 @@ func TestSpecContainerAbsoluteLinks(t *testing.T) {
 }
 
 func TestSpecLinkErrors(t *testing.T) {
-	for _, name := range []string{"work", "etc/passwd", "etc/group"} {
+	for _, name := range []string{"work", "etc/passwd", "etc/group", "etc/hosts"} {
 		t.Run(name, func(t *testing.T) {
 			bundle, image := specFixture(t)
 			link := filepath.Join(bundle, "rootfs", name)
