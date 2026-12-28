@@ -9,7 +9,7 @@ export GONOPROXY=github.com/exfly
 export CGO_ENABLED := 0
 export CI_COMMIT_SHA=$(shell git log -1 --pretty=%H)
 export CI_COMMIT_REF_NAME=$(shell git branch --show-current)
-export VERSION="${CI_COMMIT_REF_NAME}-$(shell echo ${CI_COMMIT_SHA} | cut -c 1-8)"
+export VERSION=${CI_COMMIT_REF_NAME}-$(shell echo ${CI_COMMIT_SHA} | cut -c 1-8)
 
 
 .PHONY: generate
@@ -34,8 +34,8 @@ builddemoimg:
 
 .PHONY: build-amd64
 build-amd64:
-	docker run -t -v ${PWD}:/workspace -v /var/run/docker.sock:/var/run/docker.sock -e NO_BUILDKIT=1 earthly/earthly:v0.7.2 +build-amd64
+	docker buildx bake build-amd64
 
-.PHONY: earthfile
-earthfile:
-	docker run -t -v ${PWD}:/workspace -v /var/run/docker.sock:/var/run/docker.sock -e NO_BUILDKIT=1 earthly/earthly:v0.7.2 +build-all-platforms
+.PHONY: bake
+bake:
+	docker buildx bake

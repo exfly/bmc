@@ -20,8 +20,11 @@
 
 ## Build
 
-1. Install dependencies: [earthly](https://earthly.dev/get-earthly) [docker](https://docs.docker.com/desktop/install/mac-install/)
-2. `make earthfile`
+1. Install [Docker with Buildx](https://docs.docker.com/build/install/).
+2. Run `docker buildx bake` or `make bake` to build Linux amd64 and arm64 binaries. Outputs are `bmc-amd64` and `bmc-arm64` in the project root.
+3. Use `make build-amd64` to build amd64 only.
+
+Bake defaults to `VERSION=dev`. Use `VERSION=v1.0.0 docker buildx bake` to override it. Make keeps its branch-and-commit version; override it with `make bake VERSION=v1.0.0`.
 
 ## TODO List
 

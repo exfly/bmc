@@ -20,8 +20,11 @@
 
 ## 构建
 
-1. 安装依赖：[earthly](https://earthly.dev/get-earthly) [docker](https://docs.docker.com/desktop/install/mac-install/)
-2. 在终端运行 `make earthfile` 
+1. 安装[带 Buildx 的 Docker](https://docs.docker.com/build/install/)。
+2. 运行 `docker buildx bake` 或 `make bake`，构建 Linux amd64 和 arm64 二进制，输出到项目根目录的 `bmc-amd64` 和 `bmc-arm64`。
+3. 只构建 amd64 时运行 `make build-amd64`。
+
+Bake 默认使用 `VERSION=dev`，可通过 `VERSION=v1.0.0 docker buildx bake` 指定版本。Make 沿用分支名和提交号作为版本，可通过 `make bake VERSION=v1.0.0` 覆盖。
 
 ## 待办事项
 
