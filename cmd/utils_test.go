@@ -3,7 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,20 +29,22 @@ func TestFileExists(t *testing.T) {
 
 func TestExecCommands(t *testing.T) {
 	var logs bytes.Buffer
-	oldLog := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(oldLog) })
+	oldLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLog) })
+	t.Setenv("DEBUG", "exec_cmd")
 	t.Setenv("BMC_TEST_LOG_SENTINEL", "safe-test-marker")
 	t.Cleanup(func() {
-		if strings.Contains(logs.String(), "BMC_TEST_LOG_SENTINEL=safe-test-marker") {
-			t.Error("交互命令测试日志包含环境变量哨兵")
-		}
+		require.NotContains(t, logs.String(), "BMC_TEST_LOG_SENTINEL")
+		require.NotContains(t, logs.String(), "safe-test-marker")
 	})
 	ctx := context.Background()
 	t.Setenv("BMC_TEST_VALUE", "kept")
 	out, err := execCmd(ctx, "/bin/sh", "-c", `printf '%s:%s' "$BMC_TEST_VALUE" "$1"`, "test", "a b")
 	require.NoError(t, err)
 	require.Equal(t, "kept:a b", out)
+	require.Contains(t, logs.String(), "level=INFO")
+	require.Contains(t, logs.String(), "[DEBUG] /bin/sh -c")
 	out, err = execCmd(ctx, "/bin/sh", "-c", "exit 7")
 	require.Error(t, err)
 	require.Empty(t, out)
@@ -54,6 +56,7 @@ func TestExecCommands(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	dir := t.TempDir()
 	require.NoError(t, execCmdInteract(ctx, dir, "/bin/sh", "-c", `printf '%s' "$BMC_TEST_VALUE" > value; pwd > cwd`))
+	require.Contains(t, logs.String(), "> value; pwd > cwd")
 	value, err := os.ReadFile(filepath.Join(dir, "value"))
 	require.NoError(t, err)
 	require.Equal(t, "kept", string(value))

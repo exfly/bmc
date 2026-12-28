@@ -2,7 +2,7 @@ package debug
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -14,7 +14,7 @@ var hookGetEnv = func() string {
 }
 
 var hookPrint = func(input string) {
-	log.Println(input)
+	slog.Info(input)
 }
 
 func Init(flag string) Debug {
