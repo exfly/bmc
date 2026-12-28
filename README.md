@@ -2,44 +2,85 @@
 
 # BMC
 
-[bmc](https://github.com/exfly/bmc) is a lightweight container runtime environment based on runc. It allows you to run Docker images in tar format without using dockerd. The main goal of this project is to provide convenience for offline software installation and runtime, serving the needs of both development and operations.
-
-## Features
-
-- Runs Docker images in tar format without using dockerd.
-- Supports custom environment variables and data directories.
-- Based on Docker and Linux namespace, it doesn't require strict network isolation.
-- Lightweight images and small runtime environment, with advantages in resource consumption and image size.
+BMC runs a local Docker save image using embedded runc, without dockerd at runtime. It targets offline Linux use. Only a subset of `docker run` is implemented; BMC cannot replace Docker.
 
 ## Usage
 
-1. Install dependencies: https://github.com/exfly/bmc/releases
-2. `mv bmc-* /bin/bmc && chmod +x /bin/bmc`
-3. `docker save -o dockerimg.tar alpine:edge`
-3. `bmc run --build-rootfs -f /path/to/dockerimg.tar --mount "type=bind,source=$(pwd)/snap,target=/host"`
+Requires Linux, root privileges, and an image matching the host architecture. macOS can build and run unit tests, but cannot run containers natively.
 
-## Build
+```sh
+# Prepare the archive on a machine with Docker, then copy it to the Linux host.
+docker save -o image.tar alpine:3.20.3
+sudo bmc run image.tar /bin/echo 'a b' '' --help
+sudo bmc run --network=host -it image.tar /bin/sh
+mkdir -p data
+printf 'VALUE=demo\n' > app.env
+sudo bmc run --network=host -e APP=demo --env-file ./app.env \
+  --mount "type=bind,src=$(pwd)/data,dst=/data,readonly" image.tar
+```
 
-1. Install [Docker with Buildx](https://docs.docker.com/build/install/).
-2. Run `docker buildx bake` or `make bake` to build Linux amd64 and arm64 binaries. Outputs are `bmc-amd64` and `bmc-arm64` in the project root.
-3. Use `make build-amd64` to build amd64 only.
+All BMC options must appear before `IMAGE.tar`. After the image, arguments pass unchanged, including empty strings and options belonging to the container command. No shell splitting occurs.
 
-Bake defaults to `VERSION=dev`. Use `VERSION=v1.0.0 docker buildx bake` to override it. Make keeps its branch-and-commit version; override it with `make bake VERSION=v1.0.0`.
+Host networking is the default; explicit `--network=host` also works. All other network modes are rejected. Containers share the host network without network isolation; there is no bridge, NAT, DNS service, or port publishing. Do not run untrusted images or treat this as a Docker-equivalent security sandbox.
 
-## TODO List
+## Implemented scope
 
-- [x] Implement program features.
-- [x] Support loading custom environment variables.
-- [x] support bind mount data directory.
-- [x] Support CI testing.
-- [x] Support arm64.
-- [ ] Refactor spec parsing using https://github.com/opencontainers/runtime-spec/specs-go.
-- [ ] Refactor runc execution using https://0xcf9.org/2021/06/22/embed-and-execute-from-memory-with-golang/.
+- One Docker save manifest and one native Linux platform. Docker export rootfs, OCI-only archives, and multiple images are rejected. Plain and compressed image layers use containerd's layer application, including whiteouts and opaque directories.
+- Image Entrypoint, Cmd, Env, WorkingDir, and User defaults. A command replaces Cmd; `--entrypoint` replaces Entrypoint and clears Cmd. `--entrypoint=''` clears both defaults.
+- `-e/--env`, `--env-file`, `-w/--workdir`, and `-u/--user`. HOME defaults to the resolved account's home directory, or `/` without one; TTY adds `TERM=xterm`. Image environment overrides defaults, followed by env files and explicit env options in order. A bare name inherits the host value, or removes it if unset. `NAME=` keeps an empty value. Named users/groups and absolute symlinks resolve inside the image root.
+- Bind mounts through `--mount type=bind,src=...,dst=...[,readonly]` and `-v/--volume /host:/container[:ro|rw]`. Both accept existing files or directories; `--mount` requires an existing source, while `-v` creates a missing source directory. Explicit `/etc/hosts` and `/etc/resolv.conf` mounts override BMC's defaults. Named volumes and other modes are rejected. Read-only rootfs uses `--read-only`; `/dev` remains a separate writable mount.
+- `-i`, `-t`, and `-it`. Only `-i` connects stdin. `-t` allocates a PTY without forwarding input; `-it` also connects input and requires terminal stdin. BMC and runc handle resize, terminal restoration, and foreground signals.
+- Each run creates a private bundle under `--data-root` (default `/var/lib/bmc`) with a random container ID. Foreground runs retain the writable layer after exit; `run --rm` removes it after the runtime confirms shutdown and deletion. An existing data root must be owned by the caller with mode `0700`. The embedded runtime is executed by absolute path; host PATH stays unchanged. No full host-environment logging.
+- `ps` lists active containers; `ps -a` includes exited containers and `-q` prints full IDs only. `stop [-t SECONDS] ID...` sends TERM through embedded runc, waits 10 seconds by default, then sends KILL if needed. `rm ID...` removes stopped containers and refuses active ones. State and removal use file locks and atomic metadata updates. Runtime errors retain the bundle; bind sources and unknown directories are not removed.
+- Container exit status is retained. Infrastructure startup failures return 125. A read-only bind of the statically linked BMC executable acts as a launcher inside the container, then replaces itself with the requested command. It uses execution errno after mounts and user selection: missing commands or interpreters return 127; permission and executable-format failures return 126.
 
-## Contributing
+Legacy `--from/-f`, `--to`, `--cmd`, `--build-rootfs`, and `--terminal` are removed. `-t` now means TTY, not an output directory. No existing user bundle is reused or cleared.
 
-Contributions are welcome through pull requests or issues. If you find a bug, please open a new issue. If you want to add new features or fix issues, please fork the project and submit a pull request.
+```sh
+sudo bmc run --rm image.tar /bin/echo temporary
+sudo bmc ps -a
+sudo bmc stop -t 10 CONTAINER_ID
+sudo bmc rm CONTAINER_ID
+# Use the same custom root for every command, when needed.
+sudo bmc run --data-root /var/lib/my-bmc image.tar
+sudo bmc ps --data-root /var/lib/my-bmc -aq
+```
+
+Run stdout contains workload output only, not a container ID. If BMC is forcibly killed or cleanup fails, the bundle may remain; use `ps -a`, `stop`, and `rm` to manage it. There is no background monitor.
+
+## Limits
+
+No isolated networking or CNI, container naming (`--name`), log management (`logs`), detached lifecycle (`-d`), restart policy, health monitoring, named/anonymous volumes, resource flags, devices, rootless operation, cross-platform emulation, or complete Docker security policy. These features are explicitly outside this scope. Unsupported CLI options are rejected. Images declaring volumes, healthchecks, or custom stop signals are rejected rather than silently ignoring them. Build-only OnBuild/Shell metadata is not executed.
+
+This is an initial compatibility subset. A fixed-version, exhaustive Docker comparison matrix remains unfinished.
+
+## Build and checks
+
+Go 1.25 or newer is required. Docker Buildx builds Linux amd64 and arm64 binaries:
+
+```sh
+docker buildx bake
+make build-amd64
+bash scripts/test.sh
+bash scripts/test_test.sh
+bash scripts/run_test.sh
+```
+
+The full-repository statement coverage gate remains 98%. When `bin/runc` is absent, unit tests use an overlay stub only for embedding/compilation; that is not a real container test. Production builds embed runc v1.6.1 and verify pinned SHA-256 digests from the official release assets. Updating runc requires updating the pinned checksums too.
+
+For real runtime scenarios (including retention, `--rm`, `ps`/`stop`/`rm`, and separate `-t` and `-it` checks), use a disposable rootful Linux VM. Each integration run uses an isolated data root. Ordinary `go test` does not run containers. Explicit integration runs skip without root and fail if `BMC_BIN` (an absolute path) or `IMAGE_TAR` is missing:
+
+```sh
+CGO_ENABLED=0 go build -o /absolute/path/bmc ./cmd/bmc
+go test -c -tags=integration -o /absolute/path/integration.test ./integration
+sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
+  /absolute/path/integration.test -test.v -test.count=1 -test.timeout=150s
+```
+
+A real, checksum-verified `bin/runc` must be present before building. Build BMC with `CGO_ENABLED=0` so its container launcher does not depend on image-provided shared libraries. CI runs unit coverage, script checks, vet, build, and Linux integration without mounting a Docker socket into the tested runtime. Native Linux amd64 CI and the full Docker comparison are not yet verified locally.
+
+Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 docker buildx bake`. Make uses the branch and commit by default; override with `make bake VERSION=v1.0.0`.
 
 ## License
 
-This project is licensed under the Apache License. See the [LICENSE](LICENSE) file for details.
+Apache License 2.0. See [LICENSE](LICENSE).

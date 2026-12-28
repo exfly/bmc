@@ -38,7 +38,6 @@ func TestExecCommands(t *testing.T) {
 			t.Error("交互命令测试日志包含环境变量哨兵")
 		}
 	})
-	runSettings(t)
 	ctx := context.Background()
 	t.Setenv("BMC_TEST_VALUE", "kept")
 	out, err := execCmd(ctx, "/bin/sh", "-c", `printf '%s:%s' "$BMC_TEST_VALUE" "$1"`, "test", "a b")

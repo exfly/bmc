@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/bmc-integration-selfcheck.XXXXXX")
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf -- "$work"' EXIT
+repo="$work/repo with spaces"
+mkdir -p "$repo/scripts" "$repo/bin" "$work/tools" "$work/temp" "$work/record"
+cp "$root/scripts/test-integration.sh" "$repo/scripts/"
+printf 'image fixture\n' > "$repo/user image.tar"
+printf '#!/bin/sh\nexit 0\n' > "$repo/user bmc"
+printf 'user runtime\n' > "$repo/bin/runc"
+printf 'source fixture\n' > "$repo/go.mod"
+chmod +x "$repo/user bmc"
+export TEST_RECORD="$work/record" TEST_REPO="$repo" TMPDIR="$work/temp"
+export PATH="$work/tools:$PATH"
+export TEST_OS=Linux TEST_UID=0
+export BMC_BIN='./user bmc' IMAGE_TAR='./user image.tar'
+unset GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY GITHUB_ACTIONS
+unset GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE
+
+cat > "$work/tools/uname" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$TEST_OS"
+STUB
+cat > "$work/tools/id" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$TEST_UID"
+STUB
+cat > "$work/tools/bash" <<'STUB'
+#!/bin/bash
+set -eu
+[[ "$1" == -s && "$2" == -- ]]
+shift 2
+cat > "$TEST_RECORD/linux-heredoc"
+export TEST_LAUNCHER=$PPID
+exec /bin/bash "$TEST_RECORD/linux-heredoc" "$@"
+STUB
+cat > "$work/tools/go" <<'STUB'
+#!/bin/bash
+set -eu
+if [[ "$1" == env ]]; then
+    case "$2" in
+        GOARCH) printf '%s\n' "${TEST_ARCH:-amd64}" ;;
+        GOPATH) printf '%s\n' '/home/runner/go' ;;
+        GOMODCACHE) printf '%s\n' '/home/runner/go/pkg/mod' ;;
+        GOCACHE) printf '%s\n' '/home/runner/.cache/go-build' ;;
+        *) exit 99 ;;
+    esac
+    exit
+fi
+printf '%s\n' "$@" > "$TEST_RECORD/go-$1"
+printf '%s\n' "${BMC_BIN:-}" "${IMAGE_TAR:-}" > "$TEST_RECORD/env"
+printf '%s\n' "${CGO_ENABLED:-}" "${GOOS:-}" > "$TEST_RECORD/build-env"
+printf '%s\n' "${GOMODCACHE:-}" "${GOCACHE:-}" > "$TEST_RECORD/cache-env"
+printf '%s\n' "${GOSUMDB-<unset>}" "${GOPROXY-<unset>}" "${GOPATH-<unset>}" \
+    "${GOMODCACHE-<unset>}" "${GOCACHE-<unset>}" > "$TEST_RECORD/go-env"
+[[ "$PWD" != "$TEST_REPO" && "$(< go.mod)" == 'source fixture' ]]
+printf '%s\n' "$PWD" > "$TEST_RECORD/source-copy"
+if [[ "$1" == build ]]; then
+    [[ "$(< bin/runc)" == 'downloaded runtime' ]]
+    printf '#!/bin/sh\nexit 0\n' > "$3"
+    chmod +x "$3"
+fi
+if [[ "${TEST_SIGNAL:-}" == "$1" ]]; then
+    # shortcut: 同组子代只检查等待与清理，不模拟 BMC/runc 的独立会话。
+    touch signal-task
+    (sleep 0.3; rm signal-task; touch "$TEST_RECORD/survived-signal") &
+    kill -"${TEST_SIGNAL_NAME:-TERM}" "$TEST_LAUNCHER"
+    wait
+    touch "$TEST_RECORD/test-cleanup"
+fi
+if [[ "${TEST_FAIL_COMMAND:-test}" == "$1" ]]; then exit "${TEST_GO_STATUS:-0}"; fi
+STUB
+cat > "$work/tools/curl" <<'STUB'
+#!/bin/bash
+set -eu
+printf '%s\n' "$@" > "$TEST_RECORD/curl"
+if [[ "${TEST_CURL_STATUS:-0}" != 0 ]]; then exit "$TEST_CURL_STATUS"; fi
+while [[ "$1" != --output ]]; do shift; done
+printf 'downloaded runtime\n' > "$2"
+STUB
+cat > "$work/tools/sha256sum" <<'STUB'
+#!/bin/bash
+set -eu
+[[ "$1" == -c && "$2" == - ]]
+cat > "$TEST_RECORD/checksum"
+exit "${TEST_CHECKSUM_STATUS:-0}"
+STUB
+cat > "$work/tools/docker" <<'STUB'
+#!/bin/bash
+set -eu
+printf '%s\n' "$@" >> "$TEST_RECORD/docker"
+printf '%s\n' "$@" > "$TEST_RECORD/docker-$1"
+case "$1" in
+    info) exit "${TEST_DOCKER_INFO_STATUS:-0}" ;;
+    pull)
+        if [[ "${TEST_SIGNAL:-}" == pull ]]; then
+            (sleep 0.3; touch "$TEST_RECORD/survived-signal") &
+            kill -TERM "$PPID"
+            wait
+        fi
+        exit "${TEST_PULL_STATUS:-0}"
+        ;;
+    save) printf 'saved image\n' > "$3" ;;
+    rm) rm -rf "$TEST_RECORD/container" ;;
+    run)
+        cat > "$TEST_RECORD/darwin-heredoc"
+        shift
+        source= image=
+        while [[ "$1" != golang:* ]]; do
+            if [[ "$1" == --mount ]]; then
+                case "$2" in
+                    *,dst=/src,readonly) source=${2#type=bind,src=}; source=${source%,dst=/src,readonly} ;;
+                    *,dst=/image.tar,readonly) image=${2#type=bind,src=}; image=${image%,dst=/image.tar,readonly} ;;
+                esac
+                shift
+            fi
+            shift
+        done
+        [[ "$1" == golang:1.25 && "$2" == bash && "$3" == -s && "$4" == -- ]]
+        [[ "$5" == /src && "$6" == /image.tar && -z "$7" && "$8" == /tmp ]]
+        [[ -n "$source" && -n "$image" ]]
+        export TEST_LAUNCHER=$PPID TEST_OS=Linux
+        mkdir -p "$TEST_RECORD/container"
+        trap 'rm -rf "$TEST_RECORD/container"' EXIT
+        if [[ "${TEST_RUN_STATUS:-0}" != 0 ]]; then exit "$TEST_RUN_STATUS"; fi
+        unset GITHUB_RELEASE_PROXY_PREFIX
+        /bin/bash "$TEST_RECORD/darwin-heredoc" "$source" "$image" '' "$TEST_RECORD/container" "${9-}"
+        ;;
+    *) printf '不允许的 Docker 命令\n' >&2; exit 99 ;;
+esac
+STUB
+chmod +x "$work/tools/"*
+
+run() {
+    status=0
+    rm -f "$TEST_RECORD/survived-signal" "$TEST_RECORD/test-cleanup" \
+        "$TEST_RECORD/docker-pull" "$TEST_RECORD/docker-save"
+    (cd "$repo" && /bin/bash scripts/test-integration.sh) > "$work/output" 2>&1 || status=$?
+    if [[ "$status" != "$1" ]]; then
+        printf '预期退出码 %s，实际 %s\n%s\n' "$1" "$status" "$(< "$work/output")" >&2
+        exit 1
+    fi
+    [[ -z "$(/bin/ls -A "$work/temp")" ]]
+    [[ ! -e "$TEST_RECORD/container" ]]
+    [[ "$(< "$repo/user image.tar")" == 'image fixture' ]]
+    [[ "$(< "$repo/user bmc")" == $'#!/bin/sh\nexit 0' ]]
+    [[ "$(< "$repo/bin/runc")" == 'user runtime' ]]
+    [[ "$(< "$repo/go.mod")" == 'source fixture' ]]
+    [[ "$(/bin/ls -A "$repo")" == $'bin\ngo.mod\nscripts\nuser bmc\nuser image.tar' ]]
+}
+
+# 非 CI 保留原默认值，CI 不覆盖调用方设置，也不新增未设置的变量。
+run 0
+printf '%s\n' sum.golang.google.cn https://goproxy.cn,direct \
+    /tmp/gocache/go-mod /tmp/gocache/go-mod /tmp/gocache/go-cache > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/go-env"
+GITHUB_ACTIONS=false GOSUMDB=custom GOPROXY=custom GOPATH=custom GOMODCACHE=custom GOCACHE=custom run 0
+cmp "$work/expected" "$TEST_RECORD/go-env"
+GITHUB_ACTIONS=true GOSUMDB=original-sum GOPROXY=original-proxy GOPATH='/home/runner/go path' \
+    GOMODCACHE='/home/runner/module cache' GOCACHE='/home/runner/build cache' run 0
+printf '%s\n' original-sum original-proxy '/home/runner/go path' \
+    '/home/runner/module cache' '/home/runner/build cache' > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/go-env"
+GITHUB_ACTIONS=true GOSUMDB= GOPROXY= GOPATH= GOMODCACHE= GOCACHE= run 0
+printf '\n\n\n\n\n' > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/go-env"
+rm -f "$TEST_RECORD/curl" "$TEST_RECORD/checksum" "$TEST_RECORD/go-build" "$TEST_RECORD/go-test"
+GITHUB_ACTIONS=true BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= run 0
+printf '%s\n' '<unset>' '<unset>' '<unset>' '<unset>' '<unset>' > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/go-env"
+printf '%s\n' 0 linux > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/build-env"
+grep -Fxq 'https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64' "$TEST_RECORD/curl"
+grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/runc' "$TEST_RECORD/checksum"
+grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
+grep -Fxq './integration' "$TEST_RECORD/go-test"
+
+# CI 在 sudo 清空环境之前读取 setup-go 的缓存路径，不再预构建。
+if grep -Eq 'name: Vet|go vet|go build|bin/runc|BMC_BIN' "$root/.github/workflows/ci.yml"; then
+    printf '%s\n' 'CI 不应包含 Vet、预构建或 BMC_BIN' >&2
+    exit 1
+fi
+cat > "$work/tools/sudo" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" > "$TEST_RECORD/sudo"
+STUB
+chmod +x "$work/tools/sudo"
+ci_command=$(grep 'run: sudo env' "$root/.github/workflows/ci.yml")
+ci_command=${ci_command#*run: }
+GITHUB_ACTIONS=true /bin/bash -c "$ci_command"
+printf '%s\n' env "PATH=$PATH" GITHUB_ACTIONS=true GOPATH=/home/runner/go \
+    GOMODCACHE=/home/runner/go/pkg/mod GOCACHE=/home/runner/.cache/go-build \
+    GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io bash scripts/test-integration.sh > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/sudo"
+
+# 同一份 heredoc 包含构建和测试，并实际在临时副本执行。
+run 0
+[[ -s "$TEST_RECORD/linux-heredoc" ]] || { printf 'Linux 未通过 heredoc 执行\n' >&2; exit 1; }
+grep -q 'go build' "$TEST_RECORD/linux-heredoc"
+grep -q 'go test' "$TEST_RECORD/linux-heredoc"
+printf '%s\n' test -tags=integration -v -count=1 -timeout=600s ./integration > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/go-test"
+printf '%s\n' "$repo/user bmc" "$repo/user image.tar" > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/env"
+[[ ! -e "$TEST_RECORD/docker" ]]
+TEST_UID=1000 run 1
+grep -q root "$work/output"
+TEST_GO_STATUS=23 run 23
+TEST_SIGNAL=test run 143
+[[ -e "$TEST_RECORD/survived-signal" && -e "$TEST_RECORD/test-cleanup" ]]
+grep -q '正在等待测试正常结束' "$work/output"
+TEST_SIGNAL=test TEST_SIGNAL_NAME=INT run 130
+[[ -e "$TEST_RECORD/survived-signal" && -e "$TEST_RECORD/test-cleanup" ]]
+grep -q '正在等待测试正常结束' "$work/output"
+BMC_BIN='./missing' run 1
+IMAGE_TAR='./missing' run 1
+chmod -x "$repo/user bmc"
+run 1
+chmod +x "$repo/user bmc"
+
+BMC_BIN= run 0
+printf '%s\n' 0 linux > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/build-env"
+grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
+grep -Fq 'v1.6.1/runc.amd64' "$TEST_RECORD/curl"
+grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/runc' "$TEST_RECORD/checksum"
+TEST_ARCH=arm64 BMC_BIN= run 0
+grep -Fq 'ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5  bin/runc' "$TEST_RECORD/checksum"
+TEST_ARCH=other BMC_BIN= run 1
+TEST_CURL_STATUS=27 BMC_BIN= run 27
+TEST_CHECKSUM_STATUS=28 BMC_BIN= run 28
+TEST_FAIL_COMMAND=build TEST_GO_STATUS=24 BMC_BIN= run 24
+TEST_SIGNAL=build BMC_BIN= run 143
+[[ -e "$TEST_RECORD/survived-signal" && -e "$TEST_RECORD/test-cleanup" ]]
+
+IMAGE_TAR= run 0
+TEST_PULL_STATUS=29 IMAGE_TAR= run 29
+TEST_SIGNAL=pull IMAGE_TAR= run 143
+sleep 0.5
+[[ ! -e "$TEST_RECORD/survived-signal" ]]
+# 隔离 PATH，确保缺失依赖时不会借用宿主工具。
+mkdir "$work/minimal"
+for tool in dirname uname id mktemp rm bash; do ln -s "$(command -v "$tool")" "$work/minimal/$tool"; done
+PATH="$work/minimal" run 1
+grep -q go "$work/output"
+
+# Darwin 只读挂载源码及镜像，无镜像构建、Docker socket 或宿主二进制。
+export TEST_OS=Darwin
+run 1
+grep -q BMC_BIN "$work/output"
+export BMC_BIN=
+rm -f "$TEST_RECORD/docker"
+run 0
+cmp "$TEST_RECORD/linux-heredoc" "$TEST_RECORD/darwin-heredoc"
+for argument in --privileged --user 0:0 --rm -i golang:1.25; do
+    grep -Fxq -- "$argument" "$TEST_RECORD/docker"
+done
+grep -Fxq "type=bind,src=$repo,dst=/src,readonly" "$TEST_RECORD/docker"
+grep -Fxq "type=bind,src=$repo/user image.tar,dst=/image.tar,readonly" "$TEST_RECORD/docker"
+grep -A 1 -Fx -- -v "$TEST_RECORD/docker" | grep -Fxq 'bmc-go-cache:/tmp/gocache'
+! grep -Fq "$repo/tmp/gocache" "$TEST_RECORD/docker"
+printf '%s\n' /tmp/gocache/go-mod /tmp/gocache/go-cache > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/cache-env"
+! grep -Eq 'docker.sock|^build$|--target|bmc-integration:local' "$TEST_RECORD/docker"
+[[ "$(grep -c '^rm$' "$TEST_RECORD/docker")" == 1 ]]
+TEST_RUN_STATUS=31 run 31
+TEST_GO_STATUS=32 run 32
+TEST_SIGNAL=test run 143
+sleep 0.5
+[[ ! -e "$TEST_RECORD/survived-signal" ]]
+TEST_DOCKER_INFO_STATUS=37 run 37
+IMAGE_TAR= run 0
+# 两个平台的默认、自定义和空仓库值都用于完整的 pull/save 参数。
+for TEST_OS in Linux Darwin; do
+    for registry in default docker.io ''; do
+        if [[ "$registry" == default ]]; then
+            unset DOCKER_REGISTRY
+        else
+            export DOCKER_REGISTRY=$registry
+        fi
+        image="${DOCKER_REGISTRY:-docker.1ms.run}/library/alpine:3.20.3"
+        BMC_BIN= IMAGE_TAR= run 0
+        printf '%s\n' pull "$image" > "$work/expected"
+        cmp "$work/expected" "$TEST_RECORD/docker-pull"
+        { IFS= read -r built_bmc; IFS= read -r prepared_image; } < "$TEST_RECORD/env"
+        printf '%s\n' save -o "$prepared_image" "$image" > "$work/expected"
+        cmp "$work/expected" "$TEST_RECORD/docker-save"
+        BMC_BIN= run 0
+        [[ ! -e "$TEST_RECORD/docker-pull" && ! -e "$TEST_RECORD/docker-save" ]]
+    done
+done
+unset DOCKER_REGISTRY
+
+# 两个平台的同一份 heredoc 都接收默认、自定义和显式为空的代理前缀。
+for TEST_OS in Linux Darwin; do
+    for prefix in default 'https://proxy.example/releases/' ''; do
+        if [[ "$prefix" == default ]]; then
+            unset GITHUB_RELEASE_PROXY_PREFIX
+            expected_prefix=https://gh-proxy.org/
+        else
+            export GITHUB_RELEASE_PROXY_PREFIX=$prefix
+            expected_prefix=$prefix
+        fi
+        BMC_BIN= run 0
+        printf '%s\n' --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output bin/runc \
+            "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" > "$work/expected"
+        cmp "$work/expected" "$TEST_RECORD/curl"
+        grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/runc' "$TEST_RECORD/checksum"
+    done
+done
+export TEST_OS=Other
+run 1
+printf '%s\n' '集成测试入口自检通过'

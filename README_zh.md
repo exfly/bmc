@@ -2,44 +2,85 @@
 
 # BMC
 
-[bmc](https://github.com/exfly/bmc) 是基于 runc 的轻量级容器运行时环境。它允许您在不使用 dockerd 的情况下以 tar 格式运行 Docker 镜像。该项目的主要目标是为离线软件安装和运行提供便利，满足开发和运维的需求。
+BMC 用嵌入的 runc 运行本地 Docker save 镜像，主要用于 Linux 离线环境，运行时不依赖 dockerd。目前只支持 `docker run` 的部分行为，不能直接替代 Docker。
 
-## 特点
+## 使用
 
-- 以 tar 格式运行 Docker 镜像，无需使用 dockerd。
-- 支持自定义环境变量和数据目录。
-- 基于 Docker 和 Linux 命名空间，不需要严格的网络隔离。
-- 轻量级镜像和小的运行时环境，具有在资源消耗和镜像大小方面的优势。
+需要 Linux、root 权限，以及与宿主架构一致的镜像。macOS 可以构建和跑单测，不能原生运行容器。
 
-## 使用方法
+```sh
+# 在有 Docker 的机器上准备归档，再复制到 Linux 宿主。
+docker save -o image.tar alpine:3.20.3
+sudo bmc run image.tar /bin/echo 'a b' '' --help
+sudo bmc run --network=host -it image.tar /bin/sh
+mkdir -p data
+printf 'VALUE=demo\n' > app.env
+sudo bmc run --network=host -e APP=demo --env-file ./app.env \
+  --mount "type=bind,src=$(pwd)/data,dst=/data,readonly" image.tar
+```
 
-1. 安装依赖 https://github.com/exfly/bmc/releases
-2. 在终端运行 `mv bmc-* /bin/bmc && chmod +x /bin/bmc`
-3. 运行 `docker save -o dockerimg.tar alpine:edge`
-4. 在终端运行 `bmc run --build-rootfs -f /path/to/dockerimg.tar --mount "type=bind,source=$(pwd)/snap,target=/host"`
+BMC 参数必须放在 `IMAGE.tar` 前面。镜像后面的参数原样传给容器命令，保留空字符串、空格和命令自身的选项，不按 shell 字符串重新拆分。
 
-## 构建
+默认使用 host 网络，也可以显式指定 `--network=host`，其他网络模式会被拒绝。容器共享宿主网络，没有网络隔离，也没有 bridge、NAT、DNS 服务和端口发布。不要运行不可信镜像，也不要把它当成与 Docker 等价的安全沙箱。
 
-1. 安装[带 Buildx 的 Docker](https://docs.docker.com/build/install/)。
-2. 运行 `docker buildx bake` 或 `make bake`，构建 Linux amd64 和 arm64 二进制，输出到项目根目录的 `bmc-amd64` 和 `bmc-arm64`。
-3. 只构建 amd64 时运行 `make build-amd64`。
+## 已实现范围
 
-Bake 默认使用 `VERSION=dev`，可通过 `VERSION=v1.0.0 docker buildx bake` 指定版本。Make 沿用分支名和提交号作为版本，可通过 `make bake VERSION=v1.0.0` 覆盖。
+- 输入必须是包含单个 manifest 的 Docker save 归档，平台为宿主原生 Linux。拒绝 Docker export rootfs、只有 OCI 格式的归档和多镜像归档。普通层和压缩层交给 containerd 应用，包含 whiteout 和 opaque directory 语义。
+- 继承镜像的 Entrypoint、Cmd、Env、WorkingDir、User。位置命令覆盖 Cmd；`--entrypoint` 覆盖 Entrypoint 并清除 Cmd；`--entrypoint=''` 清除这两项默认值。
+- 支持 `-e/--env`、`--env-file`、`-w/--workdir`、`-u/--user`。HOME 默认取用户主目录，没有时取 `/`；TTY 默认增加 `TERM=xterm`。环境变量按默认值、镜像、各 env-file、各 env 参数的顺序覆盖。同名取最后一项。只有变量名时继承宿主值，宿主未设置时删除该变量；`NAME=` 保留空值。用户名、组名和绝对符号链接都在镜像根目录内解析。
+- 支持 `--mount type=bind,src=...,dst=...[,readonly]` 和 `-v/--volume /host:/container[:ro|rw]`。两者都接受已有文件或目录；`--mount` 要求源路径存在，`-v` 会创建缺失的源目录。显式挂载的 `/etc/hosts`、`/etc/resolv.conf` 优先于 BMC 的默认挂载。拒绝 named volume 和其他模式。`--read-only` 将根文件系统设为只读，单独挂载的 `/dev` 仍可写。
+- 支持 `-i`、`-t`、`-it`。只有 `-i` 连接 stdin；`-t` 分配 PTY 但不转发输入，`-it` 同时连接输入并要求 stdin 是终端。BMC 和 runc 处理窗口变化、终端恢复及前台信号。
+- 每次在 `--data-root`（默认 `/var/lib/bmc`）下创建私有 bundle，使用随机容器 ID。前台运行结束后默认保留可写层；`run --rm` 在 runtime 确认停止并删除状态后自动清理。已有数据目录必须由调用用户拥有，权限为 `0700`。用绝对路径执行嵌入的可信 runtime，不改宿主 PATH，不打印完整宿主环境。
+- `ps` 默认列出活跃容器，`ps -a` 包含已退出容器，`-q` 只输出完整 ID。`stop [-t 秒数] ID...` 通过嵌入的 runc 发送 TERM，默认等 10 秒，超时后发送 KILL。`rm ID...` 只删除已停止容器，拒绝活跃容器。状态更新和删除使用文件锁，metadata 原子替换。runtime 出错时保留 bundle，不删除 bind 源目录和未知目录。
+- 保留容器退出码。运行环境启动失败返回 125。BMC 把自身的静态可执行文件只读挂载到容器内，作为启动器，再用请求的命令替换自身进程。挂载和用户切换完成后，按执行 errno 分类：命令或解释器不存在返回 127，权限或可执行格式错误返回 126。
 
-## 待办事项
+已删除旧参数 `--from/-f`、`--to`、`--cmd`、`--build-rootfs`、`--terminal`。`-t` 现在表示 TTY，不再是输出目录。不会复用或清空用户已有 bundle。
 
-- [x] 实现程序功能。
-- [x] 支持加载自定义环境变量。
-- [x] 支持绑定挂载数据目录。
-- [x] 支持 CI 测试。
-- [x] 支持 arm64 体系结构。
-- [ ] 使用 https://github.com/opencontainers/runtime-spec/specs-go 重构规范解析。
-- [ ] 使用 https://0xcf9.org/2021/06/22/embed-and-execute-from-memory-with-golang/ 重构 runc 执行。
+```sh
+sudo bmc run --rm image.tar /bin/echo temporary
+sudo bmc ps -a
+sudo bmc stop -t 10 CONTAINER_ID
+sudo bmc rm CONTAINER_ID
+# 自定义数据目录时，每条命令使用同一个路径。
+sudo bmc run --data-root /var/lib/my-bmc image.tar
+sudo bmc ps --data-root /var/lib/my-bmc -aq
+```
 
-## 贡献
+run 的 stdout 只包含容器输出，不打印容器 ID。BMC 被强制结束或清理失败时，bundle 可能保留，可用 `ps -a`、`stop`、`rm` 管理；没有后台 monitor。
 
-欢迎通过拉取请求或问题进行贡献。如果您发现错误，请提交新问题。如果您想添加新功能或修复问题，请 fork 该项目并提交拉取请求。
+## 明确不实现
+
+本次范围不包含网络隔离和 CNI、容器名称（`--name`）、日志管理（`logs`）、后台生命周期（`-d`）、重启策略、健康检查、命名卷和匿名卷、资源参数、设备参数、rootless、跨平台模拟，以及完整的 Docker 安全策略。未实现的 CLI 参数会明确报错。镜像声明了 volumes、healthcheck 或自定义 stop signal 时会拒绝启动，避免用户误以为已经生效。构建时使用的 OnBuild/Shell 元数据不会执行。
+
+这只是首期兼容范围。固定 Docker 版本的完整行为对照矩阵尚未完成。
+
+## 构建和检查
+
+需要 Go 1.25 或更新版本。用 Docker Buildx 构建 Linux amd64 和 arm64：
+
+```sh
+docker buildx bake
+make build-amd64
+bash scripts/test.sh
+bash scripts/test_test.sh
+bash scripts/run_test.sh
+```
+
+全仓语句覆盖率门槛保持 98%。缺少 `bin/runc` 时，单测通过 overlay 提供的 stub 只用于嵌入和编译，不能算真实容器测试。生产构建嵌入 runc v1.6.1，使用官方 release asset 的固定 SHA-256 校验下载。更新 runc 版本时必须一起更新摘要。
+
+真实运行场景（包括退出后保留、`--rm`、`ps`/`stop`/`rm`，以及分别检查的 `-t`、`-it`）请放在可丢弃的 rootful Linux VM 中运行。每次集成运行都使用隔离的数据目录。普通 `go test` 不会运行容器。显式集成测试在非 root 下跳过；缺少 `BMC_BIN`（必须是绝对路径）或 `IMAGE_TAR` 时失败：
+
+```sh
+CGO_ENABLED=0 go build -o /absolute/path/bmc ./cmd/bmc
+go test -c -tags=integration -o /absolute/path/integration.test ./integration
+sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
+  /absolute/path/integration.test -test.v -test.count=1 -test.timeout=150s
+```
+
+构建前必须准备经过摘要校验的真实 `bin/runc`，并用 `CGO_ENABLED=0` 构建 BMC，避免容器内的启动器依赖镜像提供的共享库。CI 包含单测覆盖率、脚本检查、vet、构建和 Linux 集成测试，受测运行时不挂载 Docker socket。原生 Linux amd64 CI 和完整 Docker 对照尚未在本地验证。
+
+Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 docker buildx bake` 覆盖。Make 默认用分支名和提交号，可用 `make bake VERSION=v1.0.0` 覆盖。
 
 ## 许可证
 
-该项目基于 Apache 许可证。有关详细信息，请参见 [LICENSE](LICENSE) 文件。
+Apache License 2.0，见 [LICENSE](LICENSE)。

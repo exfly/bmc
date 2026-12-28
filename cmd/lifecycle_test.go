@@ -1,0 +1,232 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// 假运行时通过文件模拟 runc 状态，不发送宿主 PID 信号。
+func lifecycleRuntime(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "runc")
+	writeTestFile(t, bin, []byte(`#!/bin/sh
+root=$2
+op=$3
+id=$(basename "$(dirname "$root")")
+case "$op" in
+run)
+ mkdir -p "$root/$id"
+ printf 1 > "$7"
+ printf running > "$root/$id/status"
+ if [ -f "$root/../block" ]; then
+  while [ "$(cat "$root/$id/status")" = running ]; do sleep 0.02; done
+ fi
+ printf stopped > "$root/$id/status"
+ printf workload
+ exit 7;;
+state)
+ if [ ! -d "$root/$id" ]; then echo 'container does not exist' >&2; exit 1; fi
+ if [ -f "$root/../state-fail" ]; then echo 'state unavailable' >&2; exit 1; fi
+ printf '{"id":"%s","status":"%s"}' "$id" "$(cat "$root/$id/status")";;
+kill)
+ printf '%s\n' "$5" >> "$root/../signals"
+ if [ "$5" = KILL ] || [ ! -f "$root/../ignore-term" ]; then printf stopped > "$root/$id/status"; fi;;
+delete)
+ if [ -f "$root/../delete-fail" ]; then echo 'delete failed' >&2; exit 1; fi
+ rm -rf "$root/$id";;
+esac
+`))
+	require.NoError(t, os.Chmod(bin, 0700))
+	return bin
+}
+
+func lifecycleDeps(t *testing.T, block bool) runDependencies {
+	bin := lifecycleRuntime(t)
+	return runDependencies{platform: "linux", runtime: func(bundle string) (string, error) {
+		if block {
+			require.NoError(t, os.WriteFile(filepath.Join(bundle, "block"), nil, 0600))
+		}
+		return bin, nil
+	}}
+}
+
+func lifecycleCLI(t *testing.T, deps runDependencies, root, name string, args ...string) (string, error) {
+	t.Helper()
+	command := newLifecycleCommand(name, deps)
+	var out bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&bytes.Buffer{})
+	command.SetArgs(append([]string{"--data-root", root}, args...))
+	err := command.Execute()
+	return out.String(), err
+}
+
+func testDataRoot(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.Mkdir(root, 0700))
+	return root
+}
+
+func TestLifecycleRetainRemoveAndAutoRemove(t *testing.T) {
+	for _, auto := range []bool{false, true} {
+		t.Run(fmt.Sprint(auto), func(t *testing.T) {
+			root := testDataRoot(t)
+			deps := lifecycleDeps(t, false)
+			command := newRunCommand(deps)
+			args := []string{"--data-root", root}
+			if auto {
+				args = append(args, "--rm")
+			}
+			command.SetArgs(append(args, dockerArchive(t, `{"Cmd":["echo"]}`)))
+			var out bytes.Buffer
+			command.SetOut(&out)
+			command.SetErr(&bytes.Buffer{})
+			runErr := command.Execute()
+			require.Equal(t, 7, exitCode(runErr), "%v", runErr)
+			require.Equal(t, "workload", out.String())
+			got, err := lifecycleCLI(t, deps, root, "ps", "-aq")
+			require.NoError(t, err)
+			if auto {
+				require.Empty(t, got)
+				return
+			}
+			id := strings.TrimSpace(got)
+			require.Len(t, id, 32)
+			got, err = lifecycleCLI(t, deps, root, "ps", "-q")
+			require.NoError(t, err)
+			require.Empty(t, got)
+			got, err = lifecycleCLI(t, deps, root, "ps", "-a")
+			require.NoError(t, err)
+			require.Contains(t, got, "exited")
+			_, err = lifecycleCLI(t, deps, root, "stop", id)
+			require.NoError(t, err)
+			_, err = lifecycleCLI(t, deps, root, "rm", id)
+			require.NoError(t, err)
+			_, err = os.Stat(filepath.Join(root, id))
+			require.True(t, os.IsNotExist(err))
+		})
+	}
+}
+
+func TestLifecycleStopAndConcurrentRemove(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprint(force), func(t *testing.T) {
+			root := testDataRoot(t)
+			deps := lifecycleDeps(t, true)
+			original := deps.runtime
+			deps.runtime = func(bundle string) (string, error) {
+				bin, err := original(bundle)
+				if force {
+					require.NoError(t, os.WriteFile(filepath.Join(bundle, "ignore-term"), nil, 0600))
+				}
+				return bin, err
+			}
+			command := newRunCommand(deps)
+			command.SetOut(&bytes.Buffer{})
+			command.SetErr(&bytes.Buffer{})
+			command.SetArgs([]string{"--data-root", root, dockerArchive(t, `{"Cmd":["echo"]}`)})
+			done := make(chan error, 1)
+			go func() { done <- command.ExecuteContext(context.Background()) }()
+			var id string
+			require.Eventually(t, func() bool {
+				entries, _ := os.ReadDir(root)
+				for _, entry := range entries {
+					if len(entry.Name()) == 32 {
+						id = entry.Name()
+						_, err := os.Stat(filepath.Join(root, id, "state", id, "status"))
+						return err == nil
+					}
+				}
+				return false
+			}, 3*time.Second, 10*time.Millisecond)
+			got, err := lifecycleCLI(t, deps, root, "ps", "-q")
+			require.NoError(t, err)
+			require.Equal(t, id+"\n", got)
+			_, err = lifecycleCLI(t, deps, root, "rm", id)
+			require.ErrorContains(t, err, "active")
+			_, err = lifecycleCLI(t, deps, root, "stop", "-t", "0", id)
+			require.NoError(t, err)
+			require.Equal(t, 7, exitCode(<-done))
+			signals, err := os.ReadFile(filepath.Join(root, id, "signals"))
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(string(signals), "TERM\n"))
+			if force {
+				require.Equal(t, "TERM\nKILL\n", string(signals))
+			}
+			_, err = lifecycleCLI(t, deps, root, "rm", id)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestLifecycleStopEachIDGetsFullTimeout(t *testing.T) {
+	root := testDataRoot(t)
+	var ids []string
+	for range 3 {
+		bundle, lease, err := newContainer(root)
+		require.NoError(t, err)
+		require.NoError(t, lease.Close())
+		id := filepath.Base(bundle)
+		ids = append(ids, id)
+		require.NoError(t, writeMetadata(bundle, containerMetadata{Version: 1, ID: id, Status: "running"}))
+	}
+	bin := fixedRuntime(t, `bundle=${2%/state}
+case "$3" in
+kill)
+ date +%s > "$bundle/$5"
+ if [ "$5" = KILL ]; then touch "$bundle/stopped"; fi;;
+state)
+ status=running
+ if [ -f "$bundle/stopped" ]; then status=stopped; fi
+ printf '{"id":"%s","status":"%s"}' "$4" "$status";;
+esac
+`)
+	deps := runDependencies{runtime: func(string) (string, error) { return bin, nil }}
+	out, err := lifecycleCLI(t, deps, root, "stop", append([]string{"-t", "8"}, ids...)...)
+	require.NoError(t, err)
+	require.Equal(t, strings.Join(ids, "\n")+"\n", out)
+	for _, id := range ids {
+		var timestamps []int64
+		for _, signal := range []string{"TERM", "KILL"} {
+			raw, err := os.ReadFile(filepath.Join(root, id, signal))
+			require.NoError(t, err)
+			seconds, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+			require.NoError(t, err)
+			timestamps = append(timestamps, seconds)
+		}
+		require.GreaterOrEqual(t, timestamps[1]-timestamps[0], int64(8), "container %s lost TERM wait time", id)
+	}
+}
+
+func TestLifecycleRejectsUnknownAndUnsafeData(t *testing.T) {
+	root := testDataRoot(t)
+	deps := lifecycleDeps(t, false)
+	for _, id := range []string{"../outside", "unknown", strings.Repeat("a", 32)} {
+		_, err := lifecycleCLI(t, deps, root, "rm", id)
+		require.Error(t, err)
+	}
+	unknown := filepath.Join(root, strings.Repeat("b", 32))
+	require.NoError(t, os.Mkdir(unknown, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(unknown, "keep"), nil, 0600))
+	_, err := lifecycleCLI(t, deps, root, "rm", filepath.Base(unknown))
+	require.Error(t, err)
+	_, err = os.Stat(filepath.Join(unknown, "keep"))
+	require.NoError(t, err)
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(target, link))
+	_, err = lifecycleCLI(t, deps, link, "ps")
+	require.Error(t, err)
+	_, err = lifecycleCLI(t, deps, root, "stop", "-t", "-1", strings.Repeat("a", 32))
+	require.Error(t, err)
+}
