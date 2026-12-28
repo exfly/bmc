@@ -3,6 +3,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/bmc-test-selfcheck.XXXXXX")
+work=$(cd "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 repo="$work/repo with spaces"
 mkdir -p "$repo/scripts" "$work/tools" "$work/temp" "$work/record"
@@ -10,8 +11,33 @@ cp "$root/scripts/test.sh" "$repo/scripts/test.sh"
 cp "$root/bindata.go" "$repo/bindata.go"
 cp "$root/config.json" "$repo/config.json"
 
+# 两个平台必须通过 bash -s 执行同一份 heredoc，不能递归运行入口。
+if ! grep -Fq "<<'BASH'" "$repo/scripts/test.sh" ||
+   grep -Eq 'exec bash scripts/test.sh|bash -c' "$repo/scripts/test.sh"; then
+    printf '%s\n' '测试入口必须使用共享 bash -s heredoc，禁止递归执行' >&2
+    exit 1
+fi
+
+# 自检默认走非 CI 分支，CI 环境保留行为在下面单独检查。
+export GITHUB_ACTIONS=false
+
+# 宿主即使是 macOS，原有自检仍验证 Linux 分支。
+cat > "$work/tools/uname" <<'STUB'
+#!/bin/bash
+printf '%s\n' "${TEST_OS:-Linux}"
+STUB
+chmod +x "$work/tools/uname"
+export PATH="$work/tools:$PATH"
+
 # 用真实 Go 编译嵌入声明，覆盖缺文件和整个目录不存在的情况。
 real_go=$(command -v go)
+# fixture 只检查 Go 参数和 overlay，生成宿主可执行文件，不依赖 Docker。
+export TEST_REAL_GO="$real_go" TEST_HOST_OS="$("$real_go" env GOHOSTOS)"
+cat > "$work/tools/go" <<'STUB'
+#!/bin/bash
+GOOS=$TEST_HOST_OS exec "$TEST_REAL_GO" "$@"
+STUB
+chmod +x "$work/tools/go"
 fixture="$work/real go fixture"
 mkdir -p "$fixture/scripts"
 cp "$root/scripts/test.sh" "$fixture/scripts/test.sh"
@@ -97,14 +123,29 @@ grep -q '覆盖率' "$work/real-output"
 [[ "$(< "$fixture/bin/runc")" == $'#!/bin/sh\nexit 1' ]]
 cmp "$root/bindata.go" "$fixture/bindata.go"
 
+# macOS 用真实 Linux Docker，避免宿主 Go 版本的 race/CGO 行为掩盖问题。
+fixture_os=Linux
+if [[ "$TEST_HOST_OS" == darwin ]]; then fixture_os=Darwin; fi
+ln -s "$fixture/results with spaces" "$work/linked fixture results"
+for profile in 'race coverage.out' "$work/linked fixture results/absolute race.out"; do
+    if ! TEST_OS=$fixture_os CGO_ENABLED=1 /bin/bash "$fixture/scripts/test.sh" ./... -race -count=1 \
+        "-outputdir=$work/linked fixture results" "-coverprofile=$profile" > "$work/real-output" 2>&1; then
+        printf '%s\n' '真实 Go -race / 符号链接路径回归失败' "$(< "$work/real-output")" >&2
+        exit 1
+    fi
+done
+
 cat > "$work/tools/go" <<'GO'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$@" > "$TEST_RECORD/args"
+printf '%s\n' "${CGO_ENABLED-}" "${GOOS-}" "${GOSUMDB-}" "${GOPROXY-}" \
+    "${GOPATH-}" "${GOMODCACHE-}" "${GOCACHE-}" > "$TEST_RECORD/go-env"
 [[ "$1" == test ]]
 shift
 : > "$TEST_RECORD/forwarded"
 profile=
+outputdir=$PWD
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -overlay=*)
@@ -118,16 +159,20 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             ;;
-        -coverprofile=*) profile=${1#-coverprofile=} ;;
-        -coverprofile)
+        -coverprofile=*|-test.coverprofile=*) profile=${1#*=} ;;
+        -coverprofile|-test.coverprofile)
             shift
             profile=$1
             ;;
+        -outputdir=*|-test.outputdir=*) outputdir=${1#*=} ;;
+        -outputdir|-test.outputdir) shift; outputdir=$1 ;;
+        -args|--args|--) printf '%s\n' "$@" >> "$TEST_RECORD/forwarded"; break ;;
         *) printf '%s\n' "$1" >> "$TEST_RECORD/forwarded" ;;
     esac
     shift
 done
 if [[ -n "$profile" ]]; then
+    if [[ "$profile" != /* ]]; then profile="${outputdir:-$PWD}/$profile"; fi
     printf '%s' "$profile" > "$TEST_RECORD/profile"
     if [[ "${TEST_PROFILE_KIND:-valid}" == empty ]]; then
         : > "$profile"
@@ -251,5 +296,165 @@ status=0
 bash "$repo/scripts/test.sh" ./... > "$work/output" 2>&1 || status=$?
 [[ "$status" != 0 ]]
 cmp "$work/original" "$repo/bin/runc"
+check_clean
+# Darwin 和 Linux 接收完全相同的执行体，mock 不递归调用入口。
+cp "$TEST_RECORD/go-env" "$work/linux-go-env"
+cat > "$work/tools/bash" <<'STUB'
+#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" == -s ]]; then
+    cp /dev/stdin "$TEST_RECORD/body-${TEST_OS:-Linux}"
+    exec /bin/bash "$@" < "$TEST_RECORD/body-${TEST_OS:-Linux}"
+fi
+exec /bin/bash "$@"
+STUB
+chmod +x "$work/tools/bash"
+printf 'mode: set\nexample/a.go:1.1,2.1 100 1\n' > "$TEST_PROFILE"
+/bin/bash "$repo/scripts/test.sh"
+cat > "$work/tools/docker" <<'STUB'
+#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$@" > "$TEST_RECORD/docker-$1"
+case "$1" in
+    info) exit "${TEST_DOCKER_INFO_STATUS:-0}" ;;
+    run)
+        shift
+        : > "$TEST_RECORD/docker-mounts"
+        cache_mounts=0
+        while [[ "$1" != golang:1.25 ]]; do
+            case "$1" in
+                --mount)
+                    source=${2#type=bind,src=}
+                    source=${source%,dst=*}
+                    [[ "$2" == "type=bind,src=$source,dst=$source" && -d "$source" ]] || {
+                        printf '无效 Docker bind mount：%s\n' "$2" >&2; exit 99;
+                    }
+                    printf '%s\n' "$source" >> "$TEST_RECORD/docker-mounts"
+                    shift 2 ;;
+                -v)
+                    [[ "$2" == bmc-go-cache:/tmp/gocache ]] || {
+                        printf '无效 Docker volume：%s\n' "$2" >&2; exit 99;
+                    }
+                    cache_mounts=$((cache_mounts + 1))
+                    shift 2 ;;
+                -w|--workdir|-e|--env) shift 2 ;;
+                --rm|-i) shift ;;
+                *) printf '意外 Docker 参数：%s\n' "$1" >&2; exit 99 ;;
+            esac
+        done
+        shift
+        for directory in "$4" "$5"; do
+            grep -Fxq -- "$directory" "$TEST_RECORD/docker-mounts" || {
+                printf '缺少 Docker bind mount：%s\n' "$directory" >&2; exit 99;
+            }
+        done
+        [[ "$cache_mounts" == 1 ]] || { printf 'Docker 缓存必须只挂载一次\n' >&2; exit 99; }
+        if [[ "${TEST_DOCKER_RUN_STATUS:-0}" != 0 ]]; then exit "$TEST_DOCKER_RUN_STATUS"; fi
+        [[ "$1" == bash && "$2" == -s ]]
+        "$@"
+        ;;
+    *) exit 99 ;;
+esac
+STUB
+chmod +x "$work/tools/docker"
+export TEST_OS=Darwin
+printf 'mode: set\nexample/a.go:1.1,2.1 100 1\n' > "$TEST_PROFILE"
+rm -f "$TEST_RECORD/docker-info" "$TEST_RECORD/docker-run"
+/bin/bash "$repo/scripts/test.sh" ./... -race -count=1 '-run=Test With Space'
+[[ -f "$TEST_RECORD/docker-info" && -f "$TEST_RECORD/docker-run" ]] || {
+    printf 'Darwin 未使用 Docker 运行测试\n' >&2; exit 1;
+}
+for argument in --rm golang:1.25 'bmc-go-cache:/tmp/gocache'; do
+    grep -Fxq -- "$argument" "$TEST_RECORD/docker-run"
+done
+grep -Fxq "type=bind,src=$repo,dst=$repo" "$TEST_RECORD/docker-run"
+printf '%s\n' ./... -race -count=1 '-run=Test With Space' > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/forwarded"
+printf '%s\n' "${CGO_ENABLED-}" linux sum.golang.google.cn https://goproxy.cn,direct \
+    /tmp/gocache/go-mod /tmp/gocache/go-mod /tmp/gocache/go-cache > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/go-env"
+cmp "$work/linux-go-env" "$TEST_RECORD/go-env"
+cmp "$TEST_RECORD/body-Linux" "$TEST_RECORD/body-Darwin"
+check_clean
+
+# CI 保留调用者环境；非 CI 覆盖代理和缓存，两种平台都检查。
+for os in Linux Darwin; do
+    for ci in false true; do
+        TEST_OS=$os GITHUB_ACTIONS=$ci GOSUMDB=original-sum GOPROXY=original-proxy \
+            GOPATH=/original/go GOMODCACHE=/original/mod GOCACHE=/original/cache \
+            /bin/bash "$repo/scripts/test.sh"
+        if [[ "$ci" == true ]]; then
+            printf '%s\n' "${CGO_ENABLED-}" linux original-sum original-proxy /original/go /original/mod /original/cache > "$work/expected"
+        else
+            printf '%s\n' "${CGO_ENABLED-}" linux sum.golang.google.cn https://goproxy.cn,direct \
+                /tmp/gocache/go-mod /tmp/gocache/go-mod /tmp/gocache/go-cache > "$work/expected"
+        fi
+        cmp "$work/expected" "$TEST_RECORD/go-env"
+        check_clean
+    done
+done
+
+# 仓库内外的相对/绝对路径和两种参数形式，均须保留用户产物。
+mkdir -p "$repo/results with spaces" "$work/external results"
+ln -s "$work/external results" "$work/linked results"
+for outputdir in '' 'results with spaces' "$work/external results" "$work/linked results"; do
+    for profile in 'user coverage.out' "$work/external results/absolute coverage.out" "$work/linked results/absolute coverage.out"; do
+        for style in equals separate; do
+            if [[ "$style" == equals ]]; then
+                args=(./... "-test.coverprofile=$profile" "-test.outputdir=$outputdir")
+            else
+                args=(./... -coverprofile "$profile" -outputdir "$outputdir")
+            fi
+            /bin/bash "$repo/scripts/test.sh" "${args[@]}"
+            actual=$profile
+            if [[ "$actual" != /* ]]; then
+                actual="${outputdir:-$repo}/$actual"
+                [[ "$actual" == /* ]] || actual="$repo/$actual"
+            fi
+            cmp "$TEST_PROFILE" "$actual"
+            if [[ "$actual" == "$work/external results/"* ]]; then
+                grep -Fxq "type=bind,src=$work/external results,dst=$work/external results" "$TEST_RECORD/docker-run"
+            fi
+            # 宿主能访问符号链接不能证明容器能访问，必须检查原路径的 mount 目标。
+            if [[ "$actual" == "$work/linked results/"* || "$outputdir" == "$work/linked results" ]]; then
+                grep -Fxq "type=bind,src=$work/linked results,dst=$work/linked results" "$TEST_RECORD/docker-run"
+            fi
+            rm "$actual"
+            check_clean
+        done
+    done
+done
+/bin/bash "$repo/scripts/test.sh"
+[[ "$(< "$TEST_RECORD/forwarded")" == ./... ]]
+# -args 后的内容只交给测试程序，不能被外层当作挂载路径。
+/bin/bash "$repo/scripts/test.sh" ./... -args -outputdir '/does not exist' -coverprofile ignored
+printf '%s\n' ./... -args -outputdir '/does not exist' -coverprofile ignored > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/forwarded"
+
+for failure in info run go coverage; do
+    status=0
+    case "$failure" in
+        info) TEST_DOCKER_INFO_STATUS=37 /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || status=$?; expected=37 ;;
+        run) TEST_DOCKER_RUN_STATUS=31 /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || status=$?; expected=31 ;;
+        go) TEST_GO_STATUS=23 /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || status=$?; expected=23 ;;
+        coverage)
+            printf 'mode: set\nexample/a.go:1.1,2.1 100 0\n' > "$TEST_PROFILE"
+            /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || status=$?
+            expected=1
+            grep -q '98%' "$work/output"
+            ;;
+    esac
+    [[ "$status" == "$expected" ]]
+    check_clean
+done
+cmp "$work/original" "$repo/bin/runc"
+cmp "$root/bindata.go" "$repo/bindata.go"
+# 缺 Docker 时不能借用宿主安装，也不能误用本地 Go。
+mkdir "$work/minimal"
+for tool in dirname uname mktemp rm; do ln -s "$(command -v "$tool")" "$work/minimal/$tool"; done
+status=0
+PATH="$work/minimal" /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || status=$?
+[[ "$status" != 0 ]]
+grep -q '[Dd]ocker' "$work/output"
 check_clean
 printf '%s\n' '测试入口自检通过'

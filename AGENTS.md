@@ -11,8 +11,14 @@
 
 ## 技术栈
 
-golang runc
+golang runc bash
+
+### 注意
+
+- 禁止使用 lang not in (golang, bash)
 
 ## Quality Gate
 
 - scripts/test.sh
+- bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh
+- scripts/test-integration.sh

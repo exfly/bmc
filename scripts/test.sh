@@ -7,6 +7,7 @@ if [[ $# == 0 ]]; then
     set -- ./...
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/bmc-test.XXXXXX")
+work=$(cd "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -44,6 +45,45 @@ for arg in "$@"; do
 done
 if [[ "$profile_given" == false ]]; then
     set -- "-coverprofile=$profile" "$@"
+fi
+
+executor=(bash -s --)
+if [[ "$(uname -s)" == Darwin ]]; then
+    command -v docker >/dev/null 2>&1 || { printf '%s\n' '错误：缺少依赖 docker' >&2; exit 1; }
+    printf '%s\n' '[test] 检查 Docker'
+    docker info >/dev/null || { status=$?; printf '[test] Docker 不可用（退出码 %s）\n' "$status" >&2; exit "$status"; }
+    executor=(docker run --rm -i -v bmc-go-cache:/tmp/gocache -w "$root")
+    # 保持宿主路径不变，用户 profile 和其他测试产物直接写回指定目录。
+    directories=("$root" "$work")
+    profile_path=$profile
+    if [[ "$profile_path" != /* ]]; then profile_path="${outputdir:-$root}/$profile_path"; fi
+    for directory in "${outputdir:-$root}" "$(dirname "$profile_path")"; do
+        directory=$(cd "$directory" && pwd -L)
+        found=false
+        for mounted in "${directories[@]}"; do
+            if [[ "$directory" == "$mounted" ]]; then found=true; break; fi
+        done
+        if [[ "$found" == false ]]; then directories+=("$directory"); fi
+    done
+    for directory in "${directories[@]}"; do
+        executor+=(--mount "type=bind,src=$directory,dst=$directory")
+    done
+    for variable in GITHUB_ACTIONS GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE; do
+        if declare -p "$variable" >/dev/null 2>&1; then executor+=(-e "$variable=${!variable}"); fi
+    done
+    printf '%s\n' '[test] 在 Linux Docker 环境运行测试'
+    executor+=(golang:1.25 bash -s --)
+fi
+
+"${executor[@]}" "$root" "$work" "$profile" "$outputdir" "$@" <<'BASH'
+set -euo pipefail
+root=$1 work=$2 profile=$3 outputdir=$4
+shift 4
+cd "$root"
+export GOOS=linux
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+    export GOSUMDB=sum.golang.google.cn GOPROXY=https://goproxy.cn,direct
+    export GOPATH=/tmp/gocache/go-mod GOMODCACHE=/tmp/gocache/go-mod GOCACHE=/tmp/gocache/go-cache
 fi
 
 json_path() {
@@ -100,3 +140,4 @@ awk '
         }
     }
 ' "$profile"
+BASH
