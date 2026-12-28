@@ -15,6 +15,7 @@ import (
 	"github.com/moby/sys/user"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/samber/oops"
+	"golang.org/x/term"
 )
 
 func stringToMount(value string) (spec.Mount, error) {
@@ -206,6 +207,26 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 		}
 	}
 	config.Process.Terminal = options.terminal
+	if options.terminal {
+		console := os.Stdin
+		if !options.interactive {
+			console = nil
+			for _, host := range []*os.File{os.Stdout, os.Stderr, os.Stdin} {
+				if term.IsTerminal(int(host.Fd())) {
+					console = host
+					break
+				}
+			}
+		}
+		if console != nil {
+			width, height, err := term.GetSize(int(console.Fd()))
+			if err != nil {
+				return oops.Errorf("read terminal size: %w", err)
+			}
+			// runc 首次转发窗口尺寸发生在启动后，初始尺寸必须写进 OCI 配置。
+			config.Process.ConsoleSize = &spec.Box{Height: uint(height), Width: uint(width)}
+		}
+	}
 	config.Process.Cwd = image.Config.WorkingDir
 	if config.Process.Cwd == "" {
 		config.Process.Cwd = "/"

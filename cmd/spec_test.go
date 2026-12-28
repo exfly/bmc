@@ -6,9 +6,60 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/creack/pty"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSpecConsoleSize(t *testing.T) {
+	master, slave, err := pty.Open()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
+	require.NoError(t, pty.Setsize(slave, &pty.Winsize{Rows: 37, Cols: 91}))
+	otherMaster, otherSlave, err := pty.Open()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = otherMaster.Close(); _ = otherSlave.Close() })
+	require.NoError(t, pty.Setsize(otherSlave, &pty.Winsize{Rows: 43, Cols: 107}))
+	file, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+	stdin, stdout, stderr := os.Stdin, os.Stdout, os.Stderr
+	t.Cleanup(func() { os.Stdin, os.Stdout, os.Stderr = stdin, stdout, stderr })
+	for _, tc := range []struct {
+		name                  string
+		terminal, interactive bool
+		in, out, errOut       *os.File
+		want                  *spec.Box
+		wantError             bool
+	}{
+		{name: "interactive stdin", terminal: true, interactive: true, in: slave, out: otherSlave, errOut: otherSlave, want: &spec.Box{Height: 37, Width: 91}},
+		{name: "tty stdout", terminal: true, in: otherSlave, out: slave, errOut: otherSlave, want: &spec.Box{Height: 37, Width: 91}},
+		{name: "tty stderr", terminal: true, in: otherSlave, out: file, errOut: slave, want: &spec.Box{Height: 37, Width: 91}},
+		{name: "tty stdin fallback", terminal: true, in: slave, out: file, errOut: file, want: &spec.Box{Height: 37, Width: 91}},
+		{name: "no tty requested", in: slave, out: slave, errOut: slave},
+		{name: "no host terminal", terminal: true, in: file, out: file, errOut: file},
+		{name: "read failure", terminal: true, interactive: true, in: file, out: slave, errOut: slave, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			os.Stdin, os.Stdout, os.Stderr = tc.in, tc.out, tc.errOut
+			defer func() { os.Stdin, os.Stdout, os.Stderr = stdin, stdout, stderr }()
+			bundle, image := specFixture(t)
+			err := writeSpec(bundle, image, runOptions{terminal: tc.terminal, interactive: tc.interactive}, nil)
+			if tc.wantError {
+				require.ErrorContains(t, err, "read terminal size")
+				require.NoFileExists(t, filepath.Join(bundle, "config.json"))
+				return
+			}
+			require.NoError(t, err)
+			raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
+			require.NoError(t, err)
+			var got spec.Spec
+			require.NoError(t, json.Unmarshal(raw, &got))
+			require.Equal(t, tc.terminal, got.Process.Terminal)
+			require.Equal(t, tc.want, got.Process.ConsoleSize)
+		})
+	}
+}
 
 func TestSpecMountTargets(t *testing.T) {
 	for _, flag := range []string{"mount", "volume"} {
