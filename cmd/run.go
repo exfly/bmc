@@ -146,7 +146,10 @@ func toMap(in interface{}) (out map[string]interface{}, err error) {
 // type=bind,source="$(pwd)"/target,target=/app
 func stringToMount(s string) (ret spec.Mount, err error) {
 	for _, one := range strings.Split(s, ",") {
-		args := strings.Split(one, "=")
+		args := strings.SplitN(one, "=", 2)
+		if len(args) != 2 {
+			return ret, errors.Errorf("invalid mount field %q: expected key=value", one)
+		}
 		key := args[0]
 		val := args[1]
 		switch key {

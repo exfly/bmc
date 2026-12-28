@@ -30,6 +30,31 @@ func Test_stringToMount(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name:    "equals in value",
+			args:    args{s: `type=tmpfs,src=/host/a=b,dst=/app,ignored=value`},
+			wantRet: spec.Mount{Type: "tmpfs", Source: "/host/a=b", Destination: "/app", Options: []string{"rbind", "rw"}},
+		},
+		{
+			name:    "missing equals",
+			args:    args{s: `source`},
+			wantErr: true,
+		},
+		{
+			name:    "empty input",
+			args:    args{s: ``},
+			wantErr: true,
+		},
+		{
+			name:    "trailing comma",
+			args:    args{s: `src=/host,`},
+			wantErr: true,
+		},
+		{
+			name:    "empty values",
+			args:    args{s: `src=,destination=`},
+			wantRet: spec.Mount{Type: "none", Options: []string{"rbind", "rw"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -38,7 +63,11 @@ func Test_stringToMount(t *testing.T) {
 				t.Errorf("stringToMount() error = %+v, wantErr %+v", err, tt.wantErr)
 				return
 			}
-			require.Equal(t, gotRet, tt.wantRet)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "expected key=value")
+				return
+			}
+			require.Equal(t, tt.wantRet, gotRet)
 		})
 	}
 }

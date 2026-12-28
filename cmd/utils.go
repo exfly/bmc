@@ -71,7 +71,7 @@ func execCmdInteract(ctx context.Context, dir string, bin string, args ...string
 
 func fileExists(filename string) bool {
 	info, err := os.Stat(filename)
-	if os.IsNotExist(err) {
+	if err != nil {
 		return false
 	}
 	return !info.IsDir()
