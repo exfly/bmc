@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMountSource(t *testing.T) {
@@ -30,15 +32,13 @@ func TestMountSource(t *testing.T) {
 			s.run(t, []string{tc.flag, value}, "", "/bin/sh", "-c", "echo created > /data/marker").checkCode(t, tc.code)
 			info, err := os.Stat(source)
 			if tc.created {
-				if err != nil || !info.IsDir() {
-					t.Fatalf("source not created: %v", err)
-				}
+				require.NoError(t, err, "source not created: %v", err)
+				require.True(t, info.IsDir(), "source not created: %v", err)
 				raw, err := os.ReadFile(filepath.Join(source, "marker"))
-				if err != nil || string(raw) != "created\n" {
-					t.Fatalf("mounted source = %q, %v", raw, err)
-				}
-			} else if !os.IsNotExist(err) {
-				t.Fatalf("unexpected source: %v", err)
+				require.NoError(t, err, "mounted source = %q, %v", raw, err)
+				require.Equal(t, "created\n", string(raw), "mounted source = %q, %v", raw, err)
+			} else {
+				require.ErrorIs(t, err, os.ErrNotExist, "unexpected source: %v", err)
 			}
 		})
 	}

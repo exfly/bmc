@@ -9,21 +9,19 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestImageLayers(t *testing.T) {
 	t.Run("reject_multiple_manifests", func(t *testing.T) {
 		s := newSuite(t)
 		source, err := os.Open(s.image)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer source.Close()
 		destination := filepath.Join(t.TempDir(), "multiple.tar")
 		output, err := os.Create(destination)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer output.Close()
 		tr := tar.NewReader(source)
 		tw := tar.NewWriter(output)
@@ -32,45 +30,28 @@ func TestImageLayers(t *testing.T) {
 			if err == io.EOF {
 				break
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			body, err := io.ReadAll(tr)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if h.Name == "manifest.json" {
 				var manifests []json.RawMessage
-				if err := json.Unmarshal(body, &manifests); err != nil {
-					t.Fatal(err)
-				}
-				if len(manifests) != 1 {
-					t.Fatal("source requires one image")
-				}
+				require.NoError(t, json.Unmarshal(body, &manifests))
+				require.Len(t, manifests, 1, "source requires one image")
 				body, err = json.Marshal(append(manifests, manifests[0]))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				h.Size = int64(len(body))
 			}
-			if err := tw.WriteHeader(h); err != nil {
-				t.Fatal(err)
+			require.NoError(t, tw.WriteHeader(h))
+			{
+				_, err := tw.Write(body)
+				require.NoError(t, err)
 			}
-			if _, err := tw.Write(body); err != nil {
-				t.Fatal(err)
-			}
 		}
-		if err := tw.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := output.Close(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, tw.Close())
+		require.NoError(t, output.Close())
 		s.image = destination
 		s.run(t, []string{"--rm"}, "", "/bin/true").checkCode(t, 125)
-		if len(s.ids(t)) != 0 {
-			t.Fatal("multiple manifest created container")
-		}
+		require.Empty(t, s.ids(t), "multiple manifest created container")
 	})
 	for _, compressed := range []bool{false, true} {
 		name := "plain"

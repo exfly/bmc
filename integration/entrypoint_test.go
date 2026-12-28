@@ -2,7 +2,11 @@
 
 package integration_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestEntrypoint(t *testing.T) {
 	for _, tc := range []struct {
@@ -20,9 +24,7 @@ func TestEntrypoint(t *testing.T) {
 			s := newSuite(t).variant(t, map[string]any{"Entrypoint": []string{"/missing"}, "Cmd": []string{"old"}})
 			r := s.run(t, []string{"--rm", "--entrypoint", tc.entry}, "", tc.args...)
 			r.check(t, tc.code, tc.want)
-			if len(s.ids(t)) != 0 {
-				t.Fatal("--rm retained container")
-			}
+			require.Empty(t, s.ids(t), "--rm retained container")
 		})
 	}
 }

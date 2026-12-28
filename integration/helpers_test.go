@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const lifecycleTimeout = 30 * time.Second
@@ -17,53 +19,42 @@ const networkReadOnlyProbe = `! ( : >> "$1" )`
 func TestNetworkReadOnlyProbePreservesContent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "network-file")
 	const content = "original network configuration\n"
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 	err := exec.Command("/bin/sh", "-c", networkReadOnlyProbe, "sh", path).Run()
-	if status, ok := err.(*exec.ExitError); !ok || status.ExitCode() != 1 {
-		t.Fatalf("writable file probe = %v, want exit 1", err)
+	{
+		status, ok := err.(*exec.ExitError)
+		require.True(t, ok, "writable file probe = %v, want exit 1", err)
+		require.Equal(t, 1, status.ExitCode(), "writable file probe = %v, want exit 1", err)
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(raw) != content {
-		t.Fatalf("probe changed content to %q", raw)
-	}
+	require.NoError(t, err)
+	require.Equal(t, content, string(raw), "probe changed content to %q", raw)
 }
 
 func TestLifecycleTimeoutBudget(t *testing.T) {
-	if lifecycleTimeout < 30*time.Second {
-		t.Fatalf("lifecycle timeout %s must include startup, default TERM wait and KILL confirmation", lifecycleTimeout)
-	}
+	require.GreaterOrEqual(t, lifecycleTimeout, 30*time.Second, "lifecycle timeout %s must include startup, default TERM wait and KILL confirmation", lifecycleTimeout)
 }
 
 func TestIntegrationRemovalSafety(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mounted")
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(path, 0700))
 	writePath := filepath.Join(path, "marker")
-	if err := os.WriteFile(writePath, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(writePath, []byte("keep"), 0600))
 	err := removeIntegrationDirectory(directory, func(string) ([]byte, error) { return []byte("24 1 0:1 / " + path + " rw - tmpfs tmpfs rw\n"), nil })
-	if err == nil {
-		t.Fatal("removed directory containing a mount")
+	require.Error(t, err, "removed directory containing a mount")
+	{
+		_, err := os.Stat(writePath)
+		require.NoError(t, err)
 	}
-	if _, err := os.Stat(writePath); err != nil {
-		t.Fatal(err)
+	{
+		err := removeIntegrationDirectory(directory, func(string) ([]byte, error) { return nil, fmt.Errorf("unavailable") })
+		require.Error(t, err, "removed directory without mount information")
 	}
-	if err := removeIntegrationDirectory(directory, func(string) ([]byte, error) { return nil, fmt.Errorf("unavailable") }); err == nil {
-		t.Fatal("removed directory without mount information")
-	}
-	if err := removeIntegrationDirectory(directory, func(string) ([]byte, error) { return []byte("24 1 0:1 / /outside rw - tmpfs tmpfs rw\n"), nil }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(directory); !os.IsNotExist(err) {
-		t.Fatalf("directory remains: %v", err)
+	require.NoError(t, removeIntegrationDirectory(directory, func(string) ([]byte, error) { return []byte("24 1 0:1 / /outside rw - tmpfs tmpfs rw\n"), nil }))
+	{
+		_, err := os.Stat(directory)
+		require.ErrorIs(t, err, os.ErrNotExist, "directory remains: %v", err)
 	}
 }
 
@@ -108,17 +99,13 @@ func TestIntegrationRunArguments(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "data")
 	got := integrationRunArguments(root, "image.tar", []string{"--rm", "-i"}, []string{"echo", "", "--help"})
 	want := []string{"run", "--data-root", root, "--rm", "-i", "image.tar", "echo", "", "--help"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("argv = %q, want %q", got, want)
-	}
+	require.Equal(t, strings.Join(want, "\x00"), strings.Join(got, "\x00"), "argv = %q, want %q", got, want)
 }
 
 func TestIntegrationExplicitNetwork(t *testing.T) {
 	got := integrationRunArguments("/data", "image.tar", []string{"--network=host"}, []string{"echo"})
 	want := []string{"run", "--data-root", "/data", "--network=host", "image.tar", "echo"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("argv = %q, want %q", got, want)
-	}
+	require.Equal(t, strings.Join(want, "\x00"), strings.Join(got, "\x00"), "argv = %q, want %q", got, want)
 }
 
 func TestIntegrationConfig(t *testing.T) {
@@ -134,11 +121,9 @@ func TestIntegrationConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateIntegrationConfig(tc.binary, tc.image)
 			if tc.want == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want %q", err, tc.want)
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want, "error = %v, want %q", err, tc.want)
 			}
 		})
 	}

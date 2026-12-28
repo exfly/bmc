@@ -5,6 +5,8 @@ package integration_test
 import (
 	"os"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestNetworkFiles(t *testing.T) {
@@ -12,9 +14,7 @@ func TestNetworkFiles(t *testing.T) {
 		s := newSuite(t)
 		for _, path := range []string{"/etc/hosts", "/etc/resolv.conf"} {
 			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			s.run(t, nil, "", "/bin/cat", path).check(t, 0, string(raw))
 			s.run(t, nil, "", "/bin/sh", "-c", networkReadOnlyProbe, "sh", path).checkCode(t, 0)
 		}
@@ -29,9 +29,7 @@ func TestNetworkFiles(t *testing.T) {
 				other = "/etc/resolv.conf"
 			}
 			raw, err := os.ReadFile(other)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			s.run(t, []string{"-v", source + ":" + path + ":ro"}, "", "/bin/cat", other).check(t, 0, string(raw))
 		})
 	}

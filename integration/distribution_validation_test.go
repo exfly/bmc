@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 var distributionImages = []struct {
@@ -50,9 +52,7 @@ func TestDistributionOSReleaseValidation(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					err := validateDistributionOSRelease(tc.output, image.id, image.version)
-					if (err == nil) != tc.valid {
-						t.Fatalf("validation = %v, want valid=%v", err, tc.valid)
-					}
+					require.Equal(t, tc.valid, (err == nil), "validation = %v, want valid=%v", err, tc.valid)
 				})
 			}
 		})

@@ -7,15 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/creack/pty"
-	"golang.org/x/term"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/creack/pty"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/term"
 )
 
 func newSuite(t *testing.T) suite {
@@ -24,13 +25,9 @@ func newSuite(t *testing.T) suite {
 		t.Skip("requires an isolated Linux environment running as root")
 	}
 	binary, image := os.Getenv("BMC_BIN"), os.Getenv("IMAGE_TAR")
-	if err := validateIntegrationConfig(binary, image); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, validateIntegrationConfig(binary, image))
 	directory, err := os.MkdirTemp("", "bmc-integration-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s := suite{binary: binary, image: image, dataRoot: filepath.Join(directory, "data"), cleanupFailed: new(atomic.Bool)}
 	t.Cleanup(func() {
 		if err := s.removeDirectory(directory, os.ReadFile); err != nil {
@@ -43,9 +40,7 @@ func newSuite(t *testing.T) suite {
 func (s suite) variant(t *testing.T, overrides map[string]any, layers ...fixtureLayer) suite {
 	t.Helper()
 	destination := filepath.Join(t.TempDir(), "image.tar")
-	if err := buildImageFixture(s.image, destination, overrides, layers); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, buildImageFixture(s.image, destination, overrides, layers))
 	s.image = destination
 	return s
 }
@@ -60,44 +55,32 @@ func (s suite) ids(t *testing.T) []string {
 func (s suite) onlyID(t *testing.T) string {
 	t.Helper()
 	ids := s.ids(t)
-	if len(ids) != 1 {
-		t.Fatalf("IDs = %q", ids)
-	}
+	require.Len(t, ids, 1, "IDs = %q", ids)
 	return ids[0]
 }
 
 func writeFixture(t *testing.T, directory, name, content string, mode os.FileMode) string {
 	t.Helper()
 	path := filepath.Join(directory, name)
-	if err := os.WriteFile(path, []byte(content), mode); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), mode))
 	return path
 }
 
 func openTerminal(t *testing.T) (*os.File, *os.File, *term.State) {
 	t.Helper()
 	master, slave, err := pty.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { master.Close(); slave.Close() })
 	before, err := term.GetState(int(slave.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return master, slave, before
 }
 
 func checkTerminal(t *testing.T, slave *os.File, before *term.State) {
 	t.Helper()
 	after, err := term.GetState(int(slave.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, after) {
-		t.Fatal("terminal state was not restored")
-	}
+	require.NoError(t, err)
+	require.Equal(t, before, after, "terminal state was not restored")
 }
 
 func (s suite) lifecycle(t *testing.T, name string, args ...string) result {
@@ -105,9 +88,7 @@ func (s suite) lifecycle(t *testing.T, name string, args ...string) result {
 	ctx, cancel := context.WithTimeout(context.Background(), lifecycleTimeout)
 	defer cancel()
 	r, err := s.lifecycleResult(ctx, name, args...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return r
 }
 

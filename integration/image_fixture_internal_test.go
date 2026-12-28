@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestImageFixture(t *testing.T) {
@@ -22,27 +24,18 @@ func TestImageFixture(t *testing.T) {
 			var input bytes.Buffer
 			tw := tar.NewWriter(&input)
 			for _, entry := range []struct{ name, body string }{{"manifest.json", `[{"Config":"old.json","Layers":["base.tar"],"Extra":"kept"}]`}, {"old.json", `{"architecture":"arm64","unknown":{"x":1},"config":{"Env":["OLD=yes"],"Unknown":"kept","Large":9007199254740993},"rootfs":{"type":"layers","diff_ids":["sha256:base"]}}`}, {"base.tar", "base"}} {
-				if err := tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0644, Size: int64(len(entry.body))}); err != nil {
-					t.Fatal(err)
+				require.NoError(t, tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0644, Size: int64(len(entry.body))}))
+				{
+					_, err := io.WriteString(tw, entry.body)
+					require.NoError(t, err)
 				}
-				if _, err := io.WriteString(tw, entry.body); err != nil {
-					t.Fatal(err)
-				}
 			}
-			if err := tw.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(source, input.Bytes(), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, tw.Close())
+			require.NoError(t, os.WriteFile(source, input.Bytes(), 0600))
 			err := buildImageFixture(source, destination, map[string]any{"Cmd": []string{"/bin/echo", "new"}}, []fixtureLayer{{gzip: compressed, entries: []fixtureEntry{{name: "fixture", body: "value", mode: 0755}, {name: "link", link: "fixture", kind: tar.TypeSymlink}}}})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			file, err := os.Open(destination)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer file.Close()
 			tr := tar.NewReader(file)
 			files := map[string][]byte{}
@@ -51,24 +44,17 @@ func TestImageFixture(t *testing.T) {
 				if err == io.EOF {
 					break
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				files[h.Name], err = io.ReadAll(tr)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			}
 			var manifests []map[string]json.RawMessage
-			if err := json.Unmarshal(files["manifest.json"], &manifests); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(files["manifest.json"], &manifests))
+			require.Len(t, manifests, 1)
 			var configName string
-			json.Unmarshal(manifests[0]["Config"], &configName)
+			require.NoError(t, json.Unmarshal(manifests[0]["Config"], &configName))
 			raw := files[configName]
-			if configName != fmt.Sprintf("%x.json", sha256.Sum256(raw)) {
-				t.Fatalf("config digest: %s", configName)
-			}
+			require.Equal(t, fmt.Sprintf("%x.json", sha256.Sum256(raw)), configName, "config digest: %s", configName)
 			var config struct {
 				Unknown map[string]int             `json:"unknown"`
 				Config  map[string]json.RawMessage `json:"config"`
@@ -76,45 +62,39 @@ func TestImageFixture(t *testing.T) {
 					DiffIDs []string `json:"diff_ids"`
 				} `json:"rootfs"`
 			}
-			if err := json.Unmarshal(raw, &config); err != nil {
-				t.Fatal(err)
-			}
-			if string(config.Config["Large"]) != "9007199254740993" || config.Unknown["x"] != 1 || string(config.Config["Unknown"]) != `"kept"` || string(config.Config["Env"]) != `["OLD=yes"]` || string(config.Config["Cmd"]) != `["/bin/echo","new"]` || string(manifests[0]["Extra"]) != `"kept"` {
-				t.Fatalf("lost config: %s", raw)
-			}
+			require.NoError(t, json.Unmarshal(raw, &config))
+			require.Equal(t, "9007199254740993", string(config.Config["Large"]), "lost config: %s", raw)
+			require.Equal(t, 1, config.Unknown["x"], "lost config: %s", raw)
+			require.Equal(t, `"kept"`, string(config.Config["Unknown"]), "lost config: %s", raw)
+			require.Equal(t, `["OLD=yes"]`, string(config.Config["Env"]), "lost config: %s", raw)
+			require.Equal(t, `["/bin/echo","new"]`, string(config.Config["Cmd"]), "lost config: %s", raw)
+			require.Equal(t, `"kept"`, string(manifests[0]["Extra"]), "lost config: %s", raw)
 			var layers []string
-			json.Unmarshal(manifests[0]["Layers"], &layers)
-			if len(layers) != 2 || string(files[layers[0]]) != "base" {
-				t.Fatalf("layers: %v", layers)
-			}
+			require.NoError(t, json.Unmarshal(manifests[0]["Layers"], &layers))
+			require.Len(t, layers, 2, "layers: %v", layers)
+			require.Equal(t, "base", string(files[layers[0]]), "layers: %v", layers)
 			layer := files[layers[1]]
 			if compressed {
 				gz, err := gzip.NewReader(bytes.NewReader(layer))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				layer, err = io.ReadAll(gz)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				gz.Close()
 			}
-			if len(config.RootFS.DiffIDs) != 2 || config.RootFS.DiffIDs[1] != fmt.Sprintf("sha256:%x", sha256.Sum256(layer)) {
-				t.Fatalf("diff IDs: %v", config.RootFS.DiffIDs)
-			}
+			require.Len(t, config.RootFS.DiffIDs, 2, "diff IDs: %v", config.RootFS.DiffIDs)
+			require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(layer)), config.RootFS.DiffIDs[1], "diff IDs: %v", config.RootFS.DiffIDs)
 			lr := tar.NewReader(bytes.NewReader(layer))
 			h, err := lr.Next()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			body, err := io.ReadAll(lr)
-			if err != nil || h.Name != "fixture" || h.Mode != 0755 || string(body) != "value" {
-				t.Fatalf("entry: %v %q %v", h, body, err)
-			}
+			require.NoError(t, err, "entry: %v %q %v", h, body, err)
+			require.Equal(t, "fixture", h.Name, "entry: %v %q %v", h, body, err)
+			require.Equal(t, int64(0755), h.Mode, "entry: %v %q %v", h, body, err)
+			require.Equal(t, "value", string(body), "entry: %v %q %v", h, body, err)
 			h, err = lr.Next()
-			if err != nil || h.Typeflag != tar.TypeSymlink || h.Linkname != "fixture" {
-				t.Fatalf("symlink: %v %v", h, err)
-			}
+			require.NoError(t, err, "symlink: %v %v", h, err)
+			require.Equal(t, byte(tar.TypeSymlink), h.Typeflag, "symlink: %v %v", h, err)
+			require.Equal(t, "fixture", h.Linkname, "symlink: %v %v", h, err)
 		})
 	}
 }
@@ -125,31 +105,30 @@ func TestImageFixtureRejectsInvalidSource(t *testing.T) {
 			dir := t.TempDir()
 			source := filepath.Join(dir, "bad.tar")
 			f, err := os.Create(source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			tw := tar.NewWriter(f)
 			for name, body := range map[string]string{"manifest.json": tc.manifest, "config.json": tc.config} {
 				if body == "" {
 					continue
 				}
-				if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(body))}); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := io.WriteString(tw, body); err != nil {
-					t.Fatal(err)
+				require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(body))}))
+				{
+					_, err := io.WriteString(tw, body)
+					require.NoError(t, err)
 				}
 			}
 			tw.Close()
 			f.Close()
-			if err := buildImageFixture(source, filepath.Join(dir, "out.tar"), nil, nil); err == nil {
-				t.Fatal("accepted invalid source")
+			{
+				err := buildImageFixture(source, filepath.Join(dir, "out.tar"), nil, nil)
+				require.Error(t, err, "accepted invalid source")
 			}
 		})
 	}
 	t.Run("missing_source", func(t *testing.T) {
-		if err := buildImageFixture(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "out"), nil, nil); err == nil {
-			t.Fatal("accepted missing source")
+		{
+			err := buildImageFixture(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "out"), nil, nil)
+			require.Error(t, err, "accepted missing source")
 		}
 	})
 }

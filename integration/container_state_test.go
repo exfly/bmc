@@ -3,27 +3,25 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestContainerState(t *testing.T) {
 	t.Run("default_data_root_help", func(t *testing.T) {
 		s := newSuite(t)
 		output, err := exec.Command(s.binary, "run", "--help").CombinedOutput()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(output), "/var/lib/bmc") {
-			t.Fatalf("default missing: %s", output)
-		}
+		require.NoError(t, err)
+		require.Contains(t, string(output), "/var/lib/bmc", "default missing: %s", output)
 	})
 	t.Run("id_unique_private_paths", func(t *testing.T) {
 		s := newSuite(t)
@@ -31,24 +29,17 @@ func TestContainerState(t *testing.T) {
 			s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		}
 		ids := s.ids(t)
-		if len(ids) != 2 || ids[0] == ids[1] {
-			t.Fatalf("IDs = %v", ids)
-		}
+		require.Len(t, ids, 2, "IDs = %v", ids)
+		require.NotEqual(t, ids[1], ids[0], "IDs = %v", ids)
 		for _, id := range ids {
-			if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) {
-				t.Fatalf("invalid ID %q", id)
-			}
+			require.True(t, regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id), "invalid ID %q", id)
 			for _, item := range []struct {
 				path string
 				mode os.FileMode
 			}{{s.dataRoot, 0700}, {filepath.Join(s.dataRoot, id), 0700}, {filepath.Join(s.dataRoot, id, "metadata.json"), 0600}, {filepath.Join(s.dataRoot, id, ".lease"), 0600}} {
 				info, err := os.Stat(item.path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if info.Mode().Perm() != item.mode {
-					t.Fatalf("%s mode = %o", item.path, info.Mode().Perm())
-				}
+				require.NoError(t, err)
+				require.Equal(t, item.mode, info.Mode().Perm(), "%s mode = %o", item.path, info.Mode().Perm())
 			}
 		}
 	})
@@ -60,44 +51,44 @@ func TestContainerState(t *testing.T) {
 		path := filepath.Join(s.dataRoot, id, "metadata.json")
 		read := func() string {
 			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var state struct {
 				ID, Status string
 				ExitCode   int
 			}
-			if err := json.Unmarshal(raw, &state); err != nil {
-				t.Fatalf("partial metadata: %q, %v", raw, err)
+			{
+				err := json.Unmarshal(raw, &state)
+				require.NoError(t, err, "partial metadata: %q, %v", raw, err)
 			}
-			if state.ID != id || (state.Status != "running" && state.Status != "exited") {
-				t.Fatalf("metadata = %s", raw)
-			}
-			if state.Status == "exited" && state.ExitCode != 23 {
-				t.Fatalf("exit code = %d", state.ExitCode)
-			}
+			require.Equal(t, id, state.ID, "metadata = %s", raw)
+			require.False(t, state.Status != "running" && state.Status != "exited", "metadata = %s", raw)
+			require.False(t, state.Status == "exited" && state.ExitCode != 23, "exit code = %d", state.ExitCode)
 			return state.Status
 		}
-		if read() != "running" {
-			t.Fatal("not running")
-		}
-		done := make(chan result, 1)
-		go func() { done <- s.lifecycle(t, "stop", id) }()
+		require.Equal(t, "running", read(), "not running")
+		ctx, cancel := context.WithTimeout(context.Background(), lifecycleTimeout)
+		defer cancel()
+		var stopped result
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			stopped, err = s.lifecycleResult(ctx, "stop", id)
+			done <- err
+		}()
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
-			case r := <-done:
-				r.checkCode(t, 0)
+			case err := <-done:
+				require.NoError(t, err)
+				stopped.checkCode(t, 0)
 				p.wait(t).checkCode(t, 23)
-				if read() != "exited" {
-					t.Fatal("not exited")
-				}
+				require.Equal(t, "exited", read(), "not exited")
 				return
 			case <-ticker.C:
 				read()
 			case <-p.ctx.Done():
-				t.Fatal("metadata transition timed out")
+				require.FailNow(t, "metadata transition timed out")
 			}
 		}
 	})
@@ -106,20 +97,15 @@ func TestContainerState(t *testing.T) {
 		s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		id := s.onlyID(t)
 		lease, err := os.OpenFile(filepath.Join(s.dataRoot, id, ".lease"), os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer lease.Close()
-		if err := syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 		s.lifecycle(t, "rm", id).checkCode(t, 125)
-		if _, err := os.Stat(filepath.Join(s.dataRoot, id, "metadata.json")); err != nil {
-			t.Fatal(err)
+		{
+			_, err := os.Stat(filepath.Join(s.dataRoot, id, "metadata.json"))
+			require.NoError(t, err)
 		}
-		if err := syscall.Flock(int(lease.Fd()), syscall.LOCK_UN); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, syscall.Flock(int(lease.Fd()), syscall.LOCK_UN))
 		s.lifecycle(t, "rm", id).checkCode(t, 0)
 	})
 }

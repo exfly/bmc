@@ -3,8 +3,9 @@
 package integration_test
 
 import (
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultEnvironment(t *testing.T) {
@@ -27,9 +28,7 @@ func TestDefaultEnvironment(t *testing.T) {
 			s := newSuite(t).variant(t, map[string]any{"Env": []string{"PATH=/usr/bin:/bin"}})
 			r := s.run(t, tc.options, "", "/bin/sh", "-c", `printf '<%s>' "$TERM"`)
 			r.checkCode(t, 0)
-			if !strings.Contains(r.stdout, tc.want) {
-				t.Fatalf("TERM output = %q", r.stdout)
-			}
+			require.Contains(t, r.stdout, tc.want, "TERM output = %q", r.stdout)
 		})
 	}
 }

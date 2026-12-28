@@ -43,7 +43,7 @@ func TestRuntimeSignalsOnce(t *testing.T) {
 		select {
 		case <-signals:
 		case <-time.After(3 * time.Second):
-			t.Fatal("runtime did not receive signal")
+			require.FailNow(t, "runtime did not receive signal")
 		}
 		count := 1
 		timer := time.NewTimer(150 * time.Millisecond)
@@ -194,7 +194,7 @@ func TestRuntimeForwardsSignals(t *testing.T) {
 		if time.Now().After(deadline) {
 			_ = command.Process.Kill()
 			_, _ = command.Process.Wait()
-			t.Fatal("runtime did not become ready")
+			require.FailNow(t, "runtime did not become ready")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
