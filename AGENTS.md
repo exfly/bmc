@@ -19,6 +19,11 @@ golang runc bash
 
 ## Quality Gate
 
-- scripts/test.sh
 - bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh
-- scripts/test-integration.sh
+- bash scripts/test.sh
+- bash scripts/test-integration.sh
+
+## 完成条件
+
+- Quality Gate 通过
+- 创建 mr 并确保 ci 通过
