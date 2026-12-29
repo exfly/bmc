@@ -53,7 +53,7 @@ jobs:
     - name: debug
       run: ls -alh
     - name: Use the Upload Artifact GitHub Action
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: bmc-multiarch
         path: |
