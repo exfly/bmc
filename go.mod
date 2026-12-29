@@ -7,7 +7,7 @@ require (
 	github.com/containerd/continuity v0.4.4
 	github.com/creack/pty v1.1.24
 	github.com/moby/sys/user v0.5.1
-	github.com/opencontainers/runtime-spec v1.1.0
+	github.com/opencontainers/runtime-spec v1.3.0
 	github.com/samber/oops v1.23.2
 	github.com/spf13/cobra v1.5.0
 	github.com/stretchr/testify v1.12.1
