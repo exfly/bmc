@@ -24,7 +24,7 @@ build:
 
 .PHONY: release
 release:
-	docker build -t exfly/bmc:dev --build-arg GO_VERSION="$$(awk '$$1 == "go" { print $$2 }' go.mod)" --build-arg VERSION=${VERSION} .
+	docker build -t exfly/bmc:dev --build-arg DOCKER_REGISTRY="$${DOCKER_REGISTRY:-docker.1ms.run}" --build-arg GO_VERSION="$$(awk '$$1 == "go" { print $$2 }' go.mod)" --build-arg VERSION=${VERSION} .
 	docker build -t exfly/skopeo:dev -f Dockerfile.example --build-arg VERSION=${VERSION} .
 
 .PHONY: builddemoimg

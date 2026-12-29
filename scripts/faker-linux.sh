@@ -13,7 +13,7 @@ exec docker run --rm -it --privileged --user 0:0 \
     -e GOPATH=/tmp/gocache/go-mod -e GOMODCACHE=/tmp/gocache/go-mod \
     -e GOCACHE=/tmp/gocache/go-cache -e CGO_ENABLED=0 \
     -e "GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX-https://gh-proxy.org/}" \
-    "golang:$go_version" bash -c '
+    "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:$go_version" bash -c '
 set -euo pipefail
 bash scripts/download-runc.sh "$(go env GOARCH)"
 exec "$@"

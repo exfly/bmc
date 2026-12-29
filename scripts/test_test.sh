@@ -322,7 +322,7 @@ case "$1" in
         shift
         : > "$TEST_RECORD/docker-mounts"
         cache_mounts=0
-        while [[ "$1" != golang:1.25.0 ]]; do
+        while [[ "$1" != "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" ]]; do
             case "$1" in
                 --mount)
                     source=${2#type=bind,src=}
@@ -365,7 +365,7 @@ rm -f "$TEST_RECORD/docker-info" "$TEST_RECORD/docker-run"
 [[ -f "$TEST_RECORD/docker-info" && -f "$TEST_RECORD/docker-run" ]] || {
     printf 'Darwin 未使用 Docker 运行测试\n' >&2; exit 1;
 }
-for argument in --rm golang:1.25.0 'bmc-go-cache:/tmp/gocache'; do
+for argument in --rm "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" 'bmc-go-cache:/tmp/gocache'; do
     grep -Fxq -- "$argument" "$TEST_RECORD/docker-run"
 done
 grep -Fxq "type=bind,src=$repo,dst=$repo" "$TEST_RECORD/docker-run"
