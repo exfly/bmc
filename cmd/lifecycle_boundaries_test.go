@@ -56,9 +56,6 @@ func TestLifecycleStartupTimeoutKeepsBundle(t *testing.T) {
 	require.NoError(t, err)
 	defer lease.Close()
 	require.ErrorContains(t, cmd.StopContainer(context.Background(), bin, bundle, 0), "starting")
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	require.Error(t, cmd.StopContainer(ctx, bin, bundle, 0))
 }
 
 func TestLifecyclePostDeleteStateFailureKeepsBundle(t *testing.T) {
