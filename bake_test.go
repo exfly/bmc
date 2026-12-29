@@ -1,4 +1,4 @@
-package bmc
+package bmc_test
 
 import (
 	"encoding/json"
@@ -12,6 +12,8 @@ import (
 )
 
 func TestRuntimeDownloadIsPinnedAndVerified(t *testing.T) {
+	t.Parallel()
+
 	raw, err := os.ReadFile("Dockerfile")
 	require.NoError(t, err)
 	text := string(raw)
@@ -21,11 +23,15 @@ func TestRuntimeDownloadIsPinnedAndVerified(t *testing.T) {
 }
 
 func TestBakeTargets(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("需要 Docker Buildx 检查 Bake 配置")
 	}
 	for _, version := range []string{"", "bake-test"} {
 		t.Run("version="+version, func(t *testing.T) {
+			t.Parallel()
+
 			cmd := exec.Command("docker", "buildx", "bake", "--print")
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "VERSION=") {
@@ -40,16 +46,29 @@ func TestBakeTargets(t *testing.T) {
 			output, err := cmd.Output()
 			require.NoError(t, err, "读取 Bake 配置失败: %v\n%s", err, output)
 			var plan struct {
-				Group  map[string]struct{ Targets []string }
+				Group map[string]struct {
+					Targets []string `json:"targets"`
+				} `json:"group"`
 				Target map[string]struct {
-					Context, Dockerfile, Target string
-					Platforms                   []string
-					Args                        map[string]string
-					Output                      []struct{ Type, Dest string }
-				}
+					Context    string            `json:"context"`
+					Dockerfile string            `json:"dockerfile"`
+					Target     string            `json:"target"`
+					Platforms  []string          `json:"platforms"`
+					Args       map[string]string `json:"args"`
+					Output     []struct {
+						Type string `json:"type"`
+						Dest string `json:"dest"`
+					} `json:"output"`
+				} `json:"target"`
 			}
 			require.NoError(t, json.Unmarshal(output, &plan))
-			require.Equal(t, []string{"build-amd64", "build-arm64"}, plan.Group["default"].Targets, "默认构建目标错误: %+v", plan.Group)
+			require.Equal(
+				t,
+				[]string{"build-amd64", "build-arm64"},
+				plan.Group["default"].Targets,
+				"默认构建目标错误: %+v",
+				plan.Group,
+			)
 			for _, arch := range []string{"amd64", "arm64"} {
 				target := plan.Target["build-"+arch]
 				require.Equal(t, ".", target.Context, "%s 构建配置错误: %+v", arch, target)
@@ -66,12 +85,29 @@ func TestBakeTargets(t *testing.T) {
 }
 
 func TestBakeMakeTargets(t *testing.T) {
+	t.Parallel()
+
 	tools := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "docker"), []byte("#!/bin/sh\nprintf '%s\\n' \"$VERSION\" \"$@\"\nexit \"${BAKE_TEST_STATUS:-0}\"\n"), 0755))
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(tools, "docker"),
+			[]byte("#!/bin/sh\nprintf '%s\\n' \"$VERSION\" \"$@\"\nexit \"${BAKE_TEST_STATUS:-0}\"\n"),
+			0755,
+		),
+	)
 	for _, target := range []string{"build-amd64", "bake"} {
 		for _, version := range []string{"", "bake-test"} {
 			t.Run(target+"/version="+version, func(t *testing.T) {
-				args := []string{"--no-print-directory", "-s", target, "CI_COMMIT_REF_NAME=bake-branch", "CI_COMMIT_SHA=123456789abcdef"}
+				t.Parallel()
+
+				args := []string{
+					"--no-print-directory",
+					"-s",
+					target,
+					"CI_COMMIT_REF_NAME=bake-branch",
+					"CI_COMMIT_SHA=123456789abcdef",
+				}
 				wantVersion := "bake-branch-12345678"
 				if version != "" {
 					args = append(args, "VERSION="+version)
@@ -82,17 +118,26 @@ func TestBakeMakeTargets(t *testing.T) {
 					want += "build-amd64\n"
 				}
 				for _, status := range []string{"0", "23"} {
-					cmd := exec.Command("make", args...)
-					cmd.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"), "BAKE_TEST_STATUS="+status)
-					output, err := cmd.CombinedOutput()
-					if status == "0" {
-						require.NoError(t, err, "make %s 未调用预期 Bake 命令: %v\n%s", target, err, output)
-						require.Equal(t, want, string(output), "make %s 未调用预期 Bake 命令", target)
-					} else {
-						require.Error(t, err, "make %s 忽略了构建失败", target)
-					}
+					checkBakeMakeCommand(t, args, tools, target, status, want)
 				}
 			})
 		}
+	}
+}
+
+func checkBakeMakeCommand(t *testing.T, args []string, tools, target, status, want string) {
+	t.Helper()
+	cmd := exec.Command("make", args...)
+	cmd.Env = append(
+		os.Environ(),
+		"PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"BAKE_TEST_STATUS="+status,
+	)
+	output, err := cmd.CombinedOutput()
+	if status == "0" {
+		require.NoError(t, err, "make %s 未调用预期 Bake 命令: %v\n%s", target, err, output)
+		require.Equal(t, want, string(output), "make %s 未调用预期 Bake 命令", target)
+	} else {
+		require.Error(t, err, "make %s 忽略了构建失败", target)
 	}
 }

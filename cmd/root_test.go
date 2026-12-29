@@ -1,4 +1,4 @@
-package cmd
+package cmd_test
 
 import (
 	"bytes"
@@ -8,56 +8,67 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/exfly/bmc"
+	"github.com/exfly/bmc/cmd"
+
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+
+	"github.com/exfly/bmc"
 )
 
 func TestRootPreRun(t *testing.T) {
+	t.Parallel()
 	var output bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
-	t.Setenv("BMC_TEST_LOG_SENTINEL", "safe-test-marker")
+	rootCmd := cmd.NewRootCommand(slog.New(slog.NewTextHandler(&output, nil)))
 	require.NoError(t, rootCmd.PersistentPreRunE(rootCmd, nil))
 	require.Contains(t, output.String(), "level=INFO")
 	require.Contains(t, output.String(), bmc.Version)
-	require.NotContains(t, output.String(), "BMC_TEST_LOG_SENTINEL")
-	require.NotContains(t, output.String(), "safe-test-marker")
 	require.Equal(t, bmc.Version, rootCmd.Version)
 }
 
 func TestRootPreRunStderr(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BMC_TEST_ROOT_STDERR") == "1" {
+		require.Equal(t, "safe-test-marker", os.Getenv("BMC_TEST_LOG_SENTINEL"))
+		rootCmd := cmd.NewRootCommand(slog.Default())
 		require.NoError(t, rootCmd.PersistentPreRunE(rootCmd, nil))
 		return
 	}
-	t.Setenv("BMC_TEST_ROOT_STDERR", "1")
-	process := exec.Command(os.Args[0], "-test.run=^TestRootPreRunStderr$")
+	process := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRootPreRunStderr$")
+	process.Env = append(os.Environ(), "BMC_TEST_ROOT_STDERR=1", "BMC_TEST_LOG_SENTINEL=safe-test-marker")
 	var stderr bytes.Buffer
 	process.Stderr = &stderr
 	stdout, err := process.Output()
 	require.NoError(t, err)
 	require.NotContains(t, string(stdout), bmc.Version)
 	require.Contains(t, stderr.String(), "INFO "+bmc.Version)
+	require.NotContains(t, string(stdout), "BMC_TEST_LOG_SENTINEL")
+	require.NotContains(t, string(stdout), "safe-test-marker")
+	require.NotContains(t, stderr.String(), "BMC_TEST_LOG_SENTINEL")
+	require.NotContains(t, stderr.String(), "safe-test-marker")
 }
 
 func TestExecute(t *testing.T) {
+	t.Parallel()
 	var output bytes.Buffer
+	rootCmd := cmd.NewRootCommand(slog.Default())
 	rootCmd.SetOut(&output)
 	rootCmd.SetArgs([]string{"--help"})
-	t.Cleanup(func() { rootCmd.SetOut(nil); rootCmd.SetArgs(nil) })
-	Execute()
+	cmd.ExecuteCommand(rootCmd)
 	require.Contains(t, output.String(), "bmc [command]")
 	require.Contains(t, output.String(), "run")
 }
 
-func TestContainerExec(t *testing.T) {
+func TestMain(m *testing.M) {
 	if os.Getenv("BMC_EXEC_HELPER") == "1" {
-		os.Args = append([]string{"/.bmc-exec-test"}, os.Args[3:]...)
-		Execute()
+		cmd.Execute()
 		return
 	}
+	os.Exit(m.Run())
+}
+
+func TestContainerExec(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	blocked := filepath.Join(directory, "blocked")
 	writeTestFile(t, blocked, []byte("fixture"))
@@ -78,7 +89,9 @@ func TestContainerExec(t *testing.T) {
 		{"argv", []string{"/bin/sh", "-c", `test "$1" = 'a b' && test "$2" = '' && exit 7`, "argv", "a b", ""}, 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			process := exec.Command(os.Args[0], append([]string{"-test.run=^TestContainerExec$", "--"}, tc.args...)...)
+			t.Parallel()
+			process := exec.CommandContext(t.Context(), os.Args[0])
+			process.Args = append([]string{"/.bmc-exec-test"}, tc.args...)
 			process.Env = append(os.Environ(), "BMC_EXEC_HELPER=1")
 			output, err := process.CombinedOutput()
 			var status *exec.ExitError
@@ -89,14 +102,21 @@ func TestContainerExec(t *testing.T) {
 }
 
 func TestExecuteFailure(t *testing.T) {
+	t.Parallel()
 	if mode := os.Getenv("BMC_TEST_EXECUTE_FAILURE"); mode != "" {
+		rootCmd := cmd.NewRootCommand(slog.Default())
 		if mode == "container" {
-			rootCmd.AddCommand(&cobra.Command{Use: "exit-test", RunE: func(*cobra.Command, []string) error { return &exitStatus{code: 7} }})
+			rootCmd.AddCommand(
+				&cobra.Command{
+					Use:  "exit-test",
+					RunE: func(*cobra.Command, []string) error { return cmd.NewExitStatusError(7) },
+				},
+			)
 			rootCmd.SetArgs([]string{"exit-test"})
 		} else {
 			rootCmd.SetArgs([]string{"unknown-command"})
 		}
-		Execute()
+		cmd.ExecuteCommand(rootCmd)
 		return
 	}
 	for _, test := range []struct {
@@ -107,7 +127,8 @@ func TestExecuteFailure(t *testing.T) {
 		{"container", 7, "status 7"}, {"cli", 125, "unknown command"},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
-			process := exec.Command(os.Args[0], "-test.run=^TestExecuteFailure$")
+			t.Parallel()
+			process := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExecuteFailure$")
 			process.Env = append(os.Environ(), "BMC_TEST_EXECUTE_FAILURE="+test.mode)
 			output, err := process.CombinedOutput()
 			var exit *exec.ExitError

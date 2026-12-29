@@ -1,4 +1,4 @@
-package cmd
+package cmd_test
 
 import (
 	"context"
@@ -9,13 +9,18 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/exfly/bmc"
+	"github.com/exfly/bmc/cmd"
+
 	"github.com/stretchr/testify/require"
+
+	"github.com/exfly/bmc"
 )
 
 func TestExtractRuntime(t *testing.T) {
+	t.Parallel()
+
 	bundle := t.TempDir()
-	bin, err := extractRuntime(bundle)
+	bin, err := cmd.ExtractRuntime(bundle)
 	require.NoError(t, err)
 	require.True(t, filepath.IsAbs(bin))
 	raw, err := os.ReadFile(bin)
@@ -26,53 +31,59 @@ func TestExtractRuntime(t *testing.T) {
 	info, err := os.Stat(bin)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0700), info.Mode().Perm())
-	_, err = extractRuntime(filepath.Join(bundle, "missing"))
+	_, err = cmd.ExtractRuntime(filepath.Join(bundle, "missing"))
 	require.Error(t, err)
 }
 
 func TestExtractRuntimeMissingEmbeddedFile(t *testing.T) {
-	original := bmc.BinDataFs
-	t.Cleanup(func() { bmc.BinDataFs = original })
-	bmc.BinDataFs = embed.FS{}
-
-	bin, err := extractRuntime(t.TempDir())
+	t.Parallel()
+	bin, err := cmd.ExtractRuntimeData(t.TempDir(), embed.FS{})
 	require.EqualError(t, err, "read embedded runtime: open bin/runc: file does not exist")
 	require.Empty(t, bin)
 }
 
 func TestWriteSpecMissingEmbeddedFile(t *testing.T) {
-	original := bmc.BinDataFs
-	t.Cleanup(func() { bmc.BinDataFs = original })
-	bmc.BinDataFs = embed.FS{}
-
-	bundle, image := specFixture(t)
-	require.EqualError(t, writeSpec(bundle, image, runOptions{}, nil), "open config.json: file does not exist")
+	t.Parallel()
+	_, err := cmd.ReadSpecConfig(embed.FS{})
+	require.EqualError(t, err, "open config.json: file does not exist")
 }
 
 func TestRunRuntimeInjectionErrors(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Cmd":["echo"]}`)
-	command := newTestRunCommand(t, runDependencies{platform: "linux", runtime: func(bundle string) (string, error) { return "relative-runc", nil }})
+	command := newTestRunCommand(
+		t,
+		cmd.RunDependencies{
+			Platform: "linux",
+			Runtime:  func(_ string) (string, error) { return "relative-runc", nil },
+		},
+	)
 	command.SetArgs([]string{"--network=host", archive})
 	require.ErrorContains(t, command.Execute(), "absolute")
-	command = newTestRunCommand(t, runDependencies{platform: "linux"})
+	command = newTestRunCommand(t, cmd.RunDependencies{Platform: "linux"})
 	command.SetArgs([]string{"--network=host", filepath.Join(t.TempDir(), "missing")})
 	require.Error(t, command.ExecuteContext(context.Background()))
 }
 
 func TestRunBoundaryErrors(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Cmd":["echo"]}`)
 	for _, name := range []string{"default platform", "tty without terminal", "temporary directory", "runtime extraction", "runtime failure"} {
 		t.Run(name, func(t *testing.T) {
-			deps := runDependencies{platform: "linux"}
+			t.Parallel()
+
+			deps := cmd.RunDependencies{Platform: "linux"}
 			args := []string{"--network=host", archive}
 			switch name {
 			case "default platform":
-				deps.platform = ""
+				deps.Platform = ""
 				if runtime.GOOS == "linux" {
 					args = append([]string{"--data-root", archive}, args...)
 				}
 			case "tty without terminal":
-				if stdinIsTerminal() {
+				if cmd.StdinIsTerminal() {
 					t.Skip("requires non-terminal test stdin")
 				}
 				args = []string{"--network=host", "-it", archive}
@@ -80,16 +91,12 @@ func TestRunBoundaryErrors(t *testing.T) {
 				args = append([]string{"--data-root", archive}, args...)
 			case "runtime extraction":
 			case "runtime failure":
-				deps.runtime = func(string) (string, error) { return "", errors.New("runtime unavailable") }
+				deps.Runtime = func(string) (string, error) { return "", errors.New("runtime unavailable") }
 			}
 			command := newTestRunCommand(t, deps)
 			command.SetArgs(args)
 			err := command.Execute()
-			if name == "runtime extraction" {
-				require.Error(t, err)
-			} else {
-				require.Error(t, err)
-			}
+			require.Error(t, err)
 		})
 	}
 }

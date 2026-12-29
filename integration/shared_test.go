@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/creack/pty"
@@ -26,12 +27,18 @@ func newSuite(t *testing.T) suite {
 	}
 	binary, image := os.Getenv("BMC_BIN"), os.Getenv("IMAGE_TAR")
 	require.NoError(t, validateIntegrationConfig(binary, image))
+	//nolint:usetesting // 容器清理失败时必须保留目录，t.TempDir 会在测试结束时无条件删除。
 	directory, err := os.MkdirTemp("", "bmc-integration-")
 	require.NoError(t, err)
-	s := suite{binary: binary, image: image, dataRoot: filepath.Join(directory, "data"), cleanupFailed: new(atomic.Bool)}
+	s := suite{
+		binary:        binary,
+		image:         image,
+		dataRoot:      filepath.Join(directory, "data"),
+		cleanupFailed: new(atomic.Bool),
+	}
 	t.Cleanup(func() {
-		if err := s.removeDirectory(directory, os.ReadFile); err != nil {
-			t.Error(err)
+		if errInner := s.removeDirectory(directory, os.ReadFile); errInner != nil {
+			t.Error(errInner)
 		}
 	})
 	return s
@@ -62,6 +69,9 @@ func (s suite) onlyID(t *testing.T) string {
 func writeFixture(t *testing.T, directory, name, content string, mode os.FileMode) string {
 	t.Helper()
 	path := filepath.Join(directory, name)
+	// 防止并行 fork 短暂继承脚本的可写描述符，导致执行时报 ETXTBSY。
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	require.NoError(t, os.WriteFile(path, []byte(content), mode))
 	return path
 }
@@ -101,7 +111,13 @@ func (s suite) lifecycleResult(ctx context.Context, name string, args ...string)
 	code := 0
 	err := command.Run()
 	if ctx.Err() != nil {
-		return result{}, fmt.Errorf("%s timed out: %w\nstdout: %s\nstderr: %s", name, ctx.Err(), stdout.String(), stderr.String())
+		return result{}, fmt.Errorf(
+			"%s timed out: %w\nstdout: %s\nstderr: %s",
+			name,
+			ctx.Err(),
+			stdout.String(),
+			stderr.String(),
+		)
 	}
 	if err != nil {
 		var status *exec.ExitError

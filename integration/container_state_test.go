@@ -17,13 +17,19 @@ import (
 )
 
 func TestContainerState(t *testing.T) {
+	t.Parallel()
+
 	t.Run("default_data_root_help", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		output, err := exec.Command(s.binary, "run", "--help").CombinedOutput()
 		require.NoError(t, err)
 		require.Contains(t, string(output), "/var/lib/bmc", "default missing: %s", output)
 	})
 	t.Run("id_unique_private_paths", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		for range 2 {
 			s.run(t, nil, "", "/bin/true").checkCode(t, 0)
@@ -44,6 +50,8 @@ func TestContainerState(t *testing.T) {
 		}
 	})
 	t.Run("running_to_exited_atomic_metadata", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		p := s.start(t, nil, nil, "/bin/sh", "-c", "trap 'exit 23' TERM; echo ready; while :; do sleep 1; done")
 		p.await(t, "ready\n")
@@ -53,12 +61,13 @@ func TestContainerState(t *testing.T) {
 			raw, err := os.ReadFile(path)
 			require.NoError(t, err)
 			var state struct {
-				ID, Status string
-				ExitCode   int
+				ID       string `json:"id"`
+				Status   string `json:"status"`
+				ExitCode int    `json:"exitCode"`
 			}
 			{
-				err := json.Unmarshal(raw, &state)
-				require.NoError(t, err, "partial metadata: %q, %v", raw, err)
+				errInner := json.Unmarshal(raw, &state)
+				require.NoError(t, errInner, "partial metadata: %q, %v", raw, errInner)
 			}
 			require.Equal(t, id, state.ID, "metadata = %s", raw)
 			require.False(t, state.Status != "running" && state.Status != "exited", "metadata = %s", raw)
@@ -93,6 +102,8 @@ func TestContainerState(t *testing.T) {
 		}
 	})
 	t.Run("lease_lock_rejects_removal", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		id := s.onlyID(t)
@@ -102,8 +113,8 @@ func TestContainerState(t *testing.T) {
 		require.NoError(t, syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 		s.lifecycle(t, "rm", id).checkCode(t, 125)
 		{
-			_, err := os.Stat(filepath.Join(s.dataRoot, id, "metadata.json"))
-			require.NoError(t, err)
+			_, errInner := os.Stat(filepath.Join(s.dataRoot, id, "metadata.json"))
+			require.NoError(t, errInner)
 		}
 		require.NoError(t, syscall.Flock(int(lease.Fd()), syscall.LOCK_UN))
 		s.lifecycle(t, "rm", id).checkCode(t, 0)

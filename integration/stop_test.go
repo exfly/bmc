@@ -9,12 +9,16 @@ import (
 )
 
 func TestStop(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, script string
 		options      []string
 		code         int
 	}{{"default_term", "trap 'exit 23' TERM", nil, 23}, {"timeout_kill", "trap '' TERM", []string{"-t", "1"}, 137}, {"zero_timeout", "trap '' TERM", []string{"-t", "0"}, 137}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			s := newSuite(t)
 			p := s.start(t, nil, nil, "/bin/sh", "-c", tc.script+"; echo ready; while :; do sleep 1; done")
 			p.await(t, "ready\n")
@@ -26,6 +30,8 @@ func TestStop(t *testing.T) {
 		})
 	}
 	t.Run("already_stopped", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		id := s.onlyID(t)
@@ -33,6 +39,8 @@ func TestStop(t *testing.T) {
 		s.lifecycle(t, "stop", id).check(t, 0, id+"\n")
 	})
 	t.Run("multiple_ids", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		for range 2 {
 			s.run(t, nil, "", "/bin/true").checkCode(t, 0)
@@ -43,6 +51,8 @@ func TestStop(t *testing.T) {
 		require.Len(t, s.ids(t), 2, "stop removed containers")
 	})
 	t.Run("invalid_id_preserves_valid", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		id := s.onlyID(t)

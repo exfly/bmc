@@ -10,7 +10,11 @@ import (
 )
 
 func TestPS(t *testing.T) {
+	t.Parallel()
+
 	t.Run("empty_collection", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		s.lifecycle(t, "ps", "-q").check(t, 0, "")
 		s.lifecycle(t, "ps", "-aq").check(t, 0, "")
@@ -19,6 +23,8 @@ func TestPS(t *testing.T) {
 		require.Contains(t, r.stdout, "ID", "missing header: %q", r.stdout)
 	})
 	t.Run("running_and_exited", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		s.run(t, nil, "", "/bin/true").checkCode(t, 0)
 		exited := s.onlyID(t)

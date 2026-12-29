@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+[[ $# == 0 ]] || { printf '%s\n' '[ci] 不接受参数' >&2; exit 1; }
+trap 'status=$?; printf "[ci] 失败（退出码 %s，第 %s 行）\n" "$status" "$LINENO" >&2; exit "$status"' ERR
+cd "$root"
+printf '%s\n' '[ci] 校验配置'
+golangci-lint config verify
+printf '%s\n' '[ci] 运行静态检查'
+bash scripts/lint.sh
+printf '%s\n' '[ci] 运行单元测试'
+bash scripts/test.sh
+printf '%s\n' '[ci] 运行集成测试'
+if [[ "$(uname -s)" == Linux && "$(id -u)" != 0 ]]; then
+    # sudo 前读取 setup-go 的缓存路径，避免改用 root 的缓存。
+    gopath=$(go env GOPATH)
+    gomodcache=$(go env GOMODCACHE)
+    gocache=$(go env GOCACHE)
+    environment=("PATH=$PATH" "GOPATH=$gopath" "GOMODCACHE=$gomodcache" "GOCACHE=$gocache")
+    for variable in GITHUB_ACTIONS GOSUMDB GOPROXY IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY; do
+        if declare -p "$variable" >/dev/null 2>&1; then environment+=("$variable=${!variable}"); fi
+    done
+    sudo env "${environment[@]}" bash scripts/test-integration.sh
+else
+    bash scripts/test-integration.sh
+fi
+printf '%s\n' '[ci] 检查通过'

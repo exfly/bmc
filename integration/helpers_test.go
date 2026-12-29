@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,12 +18,15 @@ const lifecycleTimeout = 30 * time.Second
 const networkReadOnlyProbe = `! ( : >> "$1" )`
 
 func TestNetworkReadOnlyProbePreservesContent(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "network-file")
 	const content = "original network configuration\n"
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 	err := exec.Command("/bin/sh", "-c", networkReadOnlyProbe, "sh", path).Run()
 	{
-		status, ok := err.(*exec.ExitError)
+		var status *exec.ExitError
+		ok := errors.As(err, &status)
 		require.True(t, ok, "writable file probe = %v, want exit 1", err)
 		require.Equal(t, 1, status.ExitCode(), "writable file probe = %v, want exit 1", err)
 	}
@@ -32,29 +36,51 @@ func TestNetworkReadOnlyProbePreservesContent(t *testing.T) {
 }
 
 func TestLifecycleTimeoutBudget(t *testing.T) {
-	require.GreaterOrEqual(t, lifecycleTimeout, 30*time.Second, "lifecycle timeout %s must include startup, default TERM wait and KILL confirmation", lifecycleTimeout)
+	t.Parallel()
+
+	require.GreaterOrEqual(
+		t,
+		lifecycleTimeout,
+		30*time.Second,
+		"lifecycle timeout %s must include startup, default TERM wait and KILL confirmation",
+		lifecycleTimeout,
+	)
 }
 
 func TestIntegrationRemovalSafety(t *testing.T) {
+	t.Parallel()
+
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mounted")
 	require.NoError(t, os.Mkdir(path, 0700))
 	writePath := filepath.Join(path, "marker")
 	require.NoError(t, os.WriteFile(writePath, []byte("keep"), 0600))
-	err := removeIntegrationDirectory(directory, func(string) ([]byte, error) { return []byte("24 1 0:1 / " + path + " rw - tmpfs tmpfs rw\n"), nil })
+	err := removeIntegrationDirectory(
+		directory,
+		func(string) ([]byte, error) { return []byte("24 1 0:1 / " + path + " rw - tmpfs tmpfs rw\n"), nil },
+	)
 	require.Error(t, err, "removed directory containing a mount")
 	{
-		_, err := os.Stat(writePath)
-		require.NoError(t, err)
+		_, errInner := os.Stat(writePath)
+		require.NoError(t, errInner)
 	}
 	{
-		err := removeIntegrationDirectory(directory, func(string) ([]byte, error) { return nil, fmt.Errorf("unavailable") })
-		require.Error(t, err, "removed directory without mount information")
+		errInner := removeIntegrationDirectory(
+			directory,
+			func(string) ([]byte, error) { return nil, fmt.Errorf("unavailable") },
+		)
+		require.Error(t, errInner, "removed directory without mount information")
 	}
-	require.NoError(t, removeIntegrationDirectory(directory, func(string) ([]byte, error) { return []byte("24 1 0:1 / /outside rw - tmpfs tmpfs rw\n"), nil }))
+	require.NoError(
+		t,
+		removeIntegrationDirectory(
+			directory,
+			func(string) ([]byte, error) { return []byte("24 1 0:1 / /outside rw - tmpfs tmpfs rw\n"), nil },
+		),
+	)
 	{
-		_, err := os.Stat(directory)
-		require.ErrorIs(t, err, os.ErrNotExist, "directory remains: %v", err)
+		_, errInner := os.Stat(directory)
+		require.ErrorIs(t, errInner, os.ErrNotExist, "directory remains: %v", errInner)
 	}
 }
 
@@ -64,7 +90,7 @@ func removeIntegrationDirectory(directory string, readFile func(string) ([]byte,
 		return fmt.Errorf("preserve temporary directory: read mounts: %w", err)
 	}
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 5 {
 			continue
@@ -96,6 +122,8 @@ func integrationRunArguments(root, image string, options, args []string) []strin
 }
 
 func TestIntegrationRunArguments(t *testing.T) {
+	t.Parallel()
+
 	root := filepath.Join(t.TempDir(), "data")
 	got := integrationRunArguments(root, "image.tar", []string{"--rm", "-i"}, []string{"echo", "", "--help"})
 	want := []string{"run", "--data-root", root, "--rm", "-i", "image.tar", "echo", "", "--help"}
@@ -103,12 +131,16 @@ func TestIntegrationRunArguments(t *testing.T) {
 }
 
 func TestIntegrationExplicitNetwork(t *testing.T) {
+	t.Parallel()
+
 	got := integrationRunArguments("/data", "image.tar", []string{"--network=host"}, []string{"echo"})
 	want := []string{"run", "--data-root", "/data", "--network=host", "image.tar", "echo"}
 	require.Equal(t, strings.Join(want, "\x00"), strings.Join(got, "\x00"), "argv = %q, want %q", got, want)
 }
 
 func TestIntegrationConfig(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, binary, image, want string
 	}{
@@ -119,6 +151,8 @@ func TestIntegrationConfig(t *testing.T) {
 		{"relative image", "/bmc", "image.tar", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			err := validateIntegrationConfig(tc.binary, tc.image)
 			if tc.want == "" {
 				require.NoError(t, err)

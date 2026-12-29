@@ -9,6 +9,8 @@ import (
 )
 
 func TestEntrypoint(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, entry string
 		args        []string
@@ -21,6 +23,8 @@ func TestEntrypoint(t *testing.T) {
 		{"empty_without_command", "", nil, 125, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			s := newSuite(t).variant(t, map[string]any{"Entrypoint": []string{"/missing"}, "Cmd": []string{"old"}})
 			r := s.run(t, []string{"--rm", "--entrypoint", tc.entry}, "", tc.args...)
 			r.check(t, tc.code, tc.want)

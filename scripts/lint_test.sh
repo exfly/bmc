@@ -97,8 +97,7 @@ grep -q 'golangci-lint' "$work/output"
 
 # CI 保持 build 依赖 test，不增加重复预构建。
 grep -Fq 'version: v2.14.0' "$root/.github/workflows/ci.yml"
-grep -Fq 'golangci-lint config verify' "$root/.github/workflows/ci.yml"
-grep -Fq 'bash scripts/lint.sh' "$root/.github/workflows/ci.yml"
+grep -Fq 'bash scripts/ci.sh' "$root/.github/workflows/ci.yml"
 grep -Fq 'bash scripts/lint_test.sh' "$root/.github/workflows/ci.yml"
 grep -Fq 'needs: test' "$root/.github/workflows/ci.yml"
 printf '%s\n' 'lint 入口自检通过'
