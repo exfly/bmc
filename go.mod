@@ -1,6 +1,6 @@
 module github.com/exfly/bmc
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/containerd/containerd v1.7.33
@@ -11,8 +11,8 @@ require (
 	github.com/samber/oops v1.23.2
 	github.com/spf13/cobra v1.5.0
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/sys v0.38.0
-	golang.org/x/term v0.37.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 )
 
 require (
