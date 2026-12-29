@@ -11,7 +11,7 @@ cp "$root/scripts/test-integration.sh" "$repo/scripts/"
 printf 'image fixture\n' > "$repo/user image.tar"
 printf '#!/bin/sh\nexit 0\n' > "$repo/user bmc"
 printf 'user runtime\n' > "$repo/bin/runc"
-printf 'source fixture\n' > "$repo/go.mod"
+printf 'go 1.25.0\n' > "$repo/go.mod"
 chmod +x "$repo/user bmc"
 export TEST_RECORD="$work/record" TEST_REPO="$repo" TMPDIR="$work/temp"
 export PATH="$work/tools:$PATH"
@@ -63,7 +63,7 @@ printf '%s\n' "${CGO_ENABLED:-}" "${GOOS:-}" > "$TEST_RECORD/build-env"
 printf '%s\n' "${GOMODCACHE:-}" "${GOCACHE:-}" > "$TEST_RECORD/cache-env"
 printf '%s\n' "${GOSUMDB-<unset>}" "${GOPROXY-<unset>}" "${GOPATH-<unset>}" \
     "${GOMODCACHE-<unset>}" "${GOCACHE-<unset>}" > "$TEST_RECORD/go-env"
-[[ "$PWD" != "$TEST_REPO" && "$(< go.mod)" == 'source fixture' ]]
+[[ "$PWD" != "$TEST_REPO" && "$(< go.mod)" == 'go 1.25.0' ]]
 printf '%s\n' "$PWD" > "$TEST_RECORD/source-copy"
 if [[ "$1" == build ]]; then
     [[ "$(< bin/runc)" == 'downloaded runtime' ]]
@@ -134,7 +134,7 @@ case "$1" in
             fi
             shift
         done
-        [[ "$1" == golang:1.25 && "$2" == bash && "$3" == -s && "$4" == -- ]]
+        [[ "$1" == golang:1.25.0 && "$2" == bash && "$3" == -s && "$4" == -- ]]
         [[ "$5" == /src && "$6" == /image.tar && -z "$7" && "$8" == /tmp ]]
         [[ -n "$source" && -n "$image" ]]
         export TEST_LAUNCHER=$PPID TEST_OS=Linux
@@ -164,7 +164,7 @@ run() {
     [[ "$(< "$repo/user image.tar")" == 'image fixture' ]]
     [[ "$(< "$repo/user bmc")" == $'#!/bin/sh\nexit 0' ]]
     [[ "$(< "$repo/bin/runc")" == 'user runtime' ]]
-    [[ "$(< "$repo/go.mod")" == 'source fixture' ]]
+    [[ "$(< "$repo/go.mod")" == 'go 1.25.0' ]]
     [[ "$(/bin/ls -A "$repo")" == $'bin\ngo.mod\nscripts\nuser bmc\nuser image.tar' ]]
 }
 
@@ -257,7 +257,7 @@ export BMC_BIN=
 rm -f "$TEST_RECORD/docker"
 run 0
 cmp "$TEST_RECORD/linux-heredoc" "$TEST_RECORD/darwin-heredoc"
-for argument in --privileged --user 0:0 --rm -i golang:1.25; do
+for argument in --privileged --user 0:0 --rm -i golang:1.25.0; do
     grep -Fxq -- "$argument" "$TEST_RECORD/docker"
 done
 grep -Fxq "type=bind,src=$repo,dst=/src,readonly" "$TEST_RECORD/docker"
@@ -278,9 +278,9 @@ IMAGE_TAR= run 0
 # 两个平台的默认、自定义和空仓库值都用于完整的 pull/save 参数。
 for TEST_OS in Linux Darwin; do
     TEST_FAIL_IMAGE=debian:13 TEST_PULL_STATUS=34 BMC_BIN= IMAGE_TAR= run 34
-    ! grep -Fxq 'golang:1.25' "$TEST_RECORD/docker"
+    ! grep -Fxq 'golang:1.25.0' "$TEST_RECORD/docker"
     TEST_FAIL_IMAGE=ubuntu:26.04 TEST_SAVE_STATUS=35 BMC_BIN= IMAGE_TAR= run 35
-    ! grep -Fxq 'golang:1.25' "$TEST_RECORD/docker"
+    ! grep -Fxq 'golang:1.25.0' "$TEST_RECORD/docker"
     for registry in default docker.io ''; do
         if [[ "$registry" == default ]]; then
             unset DOCKER_REGISTRY

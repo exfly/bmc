@@ -1,3 +1,11 @@
+variable "GO_VERSION" {
+  default = ""
+  validation {
+    condition = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", GO_VERSION))
+    error_message = "GO_VERSION must be a full Go version; use bash scripts/build.sh"
+  }
+}
+
 variable "VERSION" {
   default = "dev"
 }
@@ -12,6 +20,7 @@ target "binary" {
   target     = "binary"
   args = {
     VERSION = VERSION
+    GO_VERSION = GO_VERSION
   }
   output = ["type=local,dest=."]
 }

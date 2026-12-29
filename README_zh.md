@@ -59,7 +59,7 @@ run 的 stdout 只包含容器输出，不打印容器 ID。BMC 被强制结束�
 需要 Go 1.25 或更新版本。用 Docker Buildx 构建 Linux amd64 和 arm64：
 
 ```sh
-docker buildx bake
+bash scripts/build.sh
 make build-amd64
 bash scripts/test.sh
 bash scripts/test_test.sh
@@ -79,7 +79,7 @@ sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
 
 构建前必须准备经过摘要校验的真实 `bin/runc`，并用 `CGO_ENABLED=0` 构建 BMC，避免容器内的启动器依赖镜像提供的共享库。CI 包含单测覆盖率、脚本检查、vet、构建和 Linux 集成测试，受测运行时不挂载 Docker socket。原生 Linux amd64 CI 和完整 Docker 对照尚未在本地验证。
 
-Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 docker buildx bake` 覆盖。Make 默认用分支名和提交号，可用 `make bake VERSION=v1.0.0` 覆盖。
+Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 bash scripts/build.sh` 覆盖。Make 默认用分支名和提交号，可用 `make bake VERSION=v1.0.0` 覆盖。
 
 ## 许可证
 

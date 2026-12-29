@@ -8,6 +8,7 @@ trap 'rm -rf -- "$work"' EXIT
 repo="$work/repo with spaces"
 mkdir -p "$repo/scripts" "$work/tools" "$work/temp" "$work/record"
 cp "$root/scripts/test.sh" "$repo/scripts/test.sh"
+printf 'module fixture\n\ngo 1.25.0\n' > "$repo/go.mod"
 cp "$root/bindata.go" "$repo/bindata.go"
 cp "$root/config.json" "$repo/config.json"
 
@@ -43,7 +44,7 @@ mkdir -p "$fixture/scripts"
 cp "$root/scripts/test.sh" "$fixture/scripts/test.sh"
 cp "$root/bindata.go" "$fixture/bindata.go"
 cp "$root/config.json" "$fixture/config.json"
-printf 'module example.com/fixture\n\ngo 1.20\n' > "$fixture/go.mod"
+printf 'module example.com/fixture\n\ngo 1.25.0\n' > "$fixture/go.mod"
 cat > "$fixture/value.go" <<'GO'
 package bmc
 func Value() int { return 1 }
@@ -321,7 +322,7 @@ case "$1" in
         shift
         : > "$TEST_RECORD/docker-mounts"
         cache_mounts=0
-        while [[ "$1" != golang:1.25 ]]; do
+        while [[ "$1" != golang:1.25.0 ]]; do
             case "$1" in
                 --mount)
                     source=${2#type=bind,src=}
@@ -364,7 +365,7 @@ rm -f "$TEST_RECORD/docker-info" "$TEST_RECORD/docker-run"
 [[ -f "$TEST_RECORD/docker-info" && -f "$TEST_RECORD/docker-run" ]] || {
     printf 'Darwin 未使用 Docker 运行测试\n' >&2; exit 1;
 }
-for argument in --rm golang:1.25 'bmc-go-cache:/tmp/gocache'; do
+for argument in --rm golang:1.25.0 'bmc-go-cache:/tmp/gocache'; do
     grep -Fxq -- "$argument" "$TEST_RECORD/docker-run"
 done
 grep -Fxq "type=bind,src=$repo,dst=$repo" "$TEST_RECORD/docker-run"

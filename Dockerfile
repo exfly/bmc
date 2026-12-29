@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # docker.io/docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+ARG GO_VERSION
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
 
 WORKDIR /app
 

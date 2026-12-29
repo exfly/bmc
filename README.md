@@ -59,7 +59,7 @@ This is an initial compatibility subset. A fixed-version, exhaustive Docker comp
 Go 1.25 or newer is required. Docker Buildx builds Linux amd64 and arm64 binaries:
 
 ```sh
-docker buildx bake
+bash scripts/build.sh
 make build-amd64
 bash scripts/test.sh
 bash scripts/test_test.sh
@@ -79,7 +79,7 @@ sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
 
 A real, checksum-verified `bin/runc` must be present before building. Build BMC with `CGO_ENABLED=0` so its container launcher does not depend on image-provided shared libraries. CI runs unit coverage, script checks, vet, build, and Linux integration without mounting a Docker socket into the tested runtime. Native Linux amd64 CI and the full Docker comparison are not yet verified locally.
 
-Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 docker buildx bake`. Make uses the branch and commit by default; override with `make bake VERSION=v1.0.0`.
+Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 bash scripts/build.sh`. Make uses the branch and commit by default; override with `make bake VERSION=v1.0.0`.
 
 ## License
 

@@ -9,6 +9,7 @@ repo="$work/repo with spaces"
 mkdir -p "$repo/scripts" "$work/tools" "$work/elsewhere" "$work/record"
 [[ -x "$root/scripts/faker-linux.sh" ]] || { printf '启动脚本不存在或不可执行\n' >&2; exit 1; }
 cp "$root/scripts/faker-linux.sh" "$repo/scripts/"
+printf 'module fixture\n\ngo 1.25.0\n' > "$repo/go.mod"
 export TEST_RECORD="$work/record" PATH="$work/tools:$PATH"
 unset GITHUB_RELEASE_PROXY_PREFIX
 cat > "$work/tools/docker" <<'STUB'
@@ -17,7 +18,7 @@ set -euo pipefail
 printf '%s\0' "$@" > "$TEST_RECORD/docker"
 [[ "${TEST_DOCKER_STATUS:-0}" == 0 ]] || exit "$TEST_DOCKER_STATUS"
 shift
-while [[ "$1" != golang:1.25 ]]; do
+while [[ "$1" != golang:1.25.0 ]]; do
     case "$1" in
         --mount) source=${2#type=bind,src=}; source=${source%,dst=/src}; shift 2 ;;
         -e) export "$2"; shift 2 ;;
@@ -105,7 +106,7 @@ for arch in amd64 arm64; do
     grep -Fxq "https://gh-proxy.org/https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$TEST_RECORD/curl"
     docker_args=()
     while IFS= read -r -d '' arg; do docker_args+=("$arg"); done < "$TEST_RECORD/docker"
-    prefix=("${expected[@]}" -e GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ golang:1.25)
+    prefix=("${expected[@]}" -e GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ golang:1.25.0)
     printf '%s\0' "${prefix[@]}" > "$work/expected"
     printf '%s\0' "${docker_args[@]:0:${#prefix[@]}}" > "$work/actual"
     cmp "$work/expected" "$work/actual"
