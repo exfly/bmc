@@ -66,7 +66,7 @@ bash scripts/test_test.sh
 bash scripts/run_test.sh
 ```
 
-全仓语句覆盖率门槛保持 98%。缺少 `bin/runc` 时，单测通过 overlay 提供的 stub 只用于嵌入和编译，不能算真实容器测试。生产构建嵌入 runc v1.6.1，使用官方 release asset 的固定 SHA-256 校验下载。更新 runc 版本时必须一起更新摘要。
+全仓语句覆盖率门槛保持 98%。缺少 `bin/runc` 时，单测通过 overlay 提供的 stub 只用于嵌入和编译，不能算真实容器测试。生产构建嵌入的 runc 版本由 `tools/runc/go.mod` 声明，该独立工具模块由 Dependabot 更新。`scripts/download-runc.sh` 从该版本的官方 release API 读取摘要，检查版本标签和对应架构的资产，并在使用前验证 SHA-256。无需手动更新硬编码摘要。
 
 真实运行场景（包括退出后保留、`--rm`、`ps`/`stop`/`rm`，以及分别检查的 `-t`、`-it`）请放在可丢弃的 rootful Linux VM 中运行。每次集成运行都使用隔离的数据目录。普通 `go test` 不会运行容器。显式集成测试在非 root 下跳过；缺少 `BMC_BIN`（必须是绝对路径）或 `IMAGE_TAR` 时失败：
 

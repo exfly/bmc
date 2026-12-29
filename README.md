@@ -66,7 +66,7 @@ bash scripts/test_test.sh
 bash scripts/run_test.sh
 ```
 
-The full-repository statement coverage gate remains 98%. When `bin/runc` is absent, unit tests use an overlay stub only for embedding/compilation; that is not a real container test. Production builds embed runc v1.6.1 and verify pinned SHA-256 digests from the official release assets. Updating runc requires updating the pinned checksums too.
+The full-repository statement coverage gate remains 98%. When `bin/runc` is absent, unit tests use an overlay stub only for embedding/compilation; that is not a real container test. Production builds embed the runc version declared in `tools/runc/go.mod`, a separate tool module updated by Dependabot. `scripts/download-runc.sh` reads the digest from that version's official release API, validates the release tag and architecture-specific asset, and verifies SHA-256 before use. No hardcoded checksum update is needed.
 
 For real runtime scenarios (including retention, `--rm`, `ps`/`stop`/`rm`, and separate `-t` and `-it` checks), use a disposable rootful Linux VM. Each integration run uses an isolated data root. Ordinary `go test` does not run containers. Explicit integration runs skip without root and fail if `BMC_BIN` (an absolute path) or `IMAGE_TAR` is missing:
 

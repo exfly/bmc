@@ -7,7 +7,9 @@ work=$(cd "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 repo="$work/repo with spaces"
 mkdir -p "$repo/scripts" "$repo/bin" "$work/tools" "$work/temp" "$work/record"
-cp "$root/scripts/test-integration.sh" "$repo/scripts/"
+cp "$root/scripts/test-integration.sh" "$root/scripts/download-runc.sh" "$repo/scripts/"
+mkdir -p "$repo/tools/runc"
+printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 printf 'image fixture\n' > "$repo/user image.tar"
 printf '#!/bin/sh\nexit 0\n' > "$repo/user bmc"
 printf 'user runtime\n' > "$repo/bin/runc"
@@ -31,6 +33,7 @@ STUB
 cat > "$work/tools/bash" <<'STUB'
 #!/bin/bash
 set -eu
+[[ "${1:-}" != scripts/download-runc.sh ]] || exec /bin/bash "$@"
 [[ "$1" == -s && "$2" == -- ]]
 shift 2
 cat > "$TEST_RECORD/linux-heredoc"
@@ -83,6 +86,11 @@ STUB
 cat > "$work/tools/curl" <<'STUB'
 #!/bin/bash
 set -eu
+url=${!#}
+if [[ "$url" == https://api.github.com/* ]]; then
+    printf '{"tag_name":"v1.6.1","assets":[{"name":"runc.amd64","digest":"sha256:6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8"},{"name":"runc.arm64","digest":"sha256:ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5"}]}'
+    exit
+fi
 printf '%s\n' "$@" > "$TEST_RECORD/curl"
 if [[ "${TEST_CURL_STATUS:-0}" != 0 ]]; then exit "$TEST_CURL_STATUS"; fi
 while [[ "$1" != --output ]]; do shift; done
@@ -94,6 +102,14 @@ set -eu
 [[ "$1" == -c && "$2" == - ]]
 cat > "$TEST_RECORD/checksum"
 exit "${TEST_CHECKSUM_STATUS:-0}"
+STUB
+cat > "$work/tools/apt-get" <<'STUB'
+#!/bin/bash
+set -eu
+printf '%s\n' "$*" >> "$TEST_RECORD/apt-get"
+if [[ "$1" == update ]]; then exit "${TEST_APT_UPDATE_STATUS:-0}"; fi
+[[ "${TEST_APT_INSTALL_STATUS:-0}" == 0 ]] || exit "$TEST_APT_INSTALL_STATUS"
+ln -s "$TEST_JQ" "$TEST_JQ_PATH/jq"
 STUB
 cat > "$work/tools/docker" <<'STUB'
 #!/bin/bash
@@ -142,8 +158,8 @@ case "$1" in
         trap 'rm -rf "$TEST_RECORD/container"' EXIT
         if [[ "${TEST_RUN_STATUS:-0}" != 0 ]]; then exit "$TEST_RUN_STATUS"; fi
         unset GITHUB_RELEASE_PROXY_PREFIX
-        [[ "${10-}" == "${distros:+/images}" ]]
-        /bin/bash "$TEST_RECORD/darwin-heredoc" "$source" "$image" '' "$TEST_RECORD/container" "${9-}" "$distros"
+        [[ "${10-}" == "${distros:+/images}" && "${11-}" == Darwin ]]
+        /bin/bash "$TEST_RECORD/darwin-heredoc" "$source" "$image" '' "$TEST_RECORD/container" "${9-}" "$distros" "${11}"
         ;;
     *) printf '不允许的 Docker 命令\n' >&2; exit 99 ;;
 esac
@@ -165,7 +181,7 @@ run() {
     [[ "$(< "$repo/user bmc")" == $'#!/bin/sh\nexit 0' ]]
     [[ "$(< "$repo/bin/runc")" == 'user runtime' ]]
     [[ "$(< "$repo/go.mod")" == 'go 1.25.0' ]]
-    [[ "$(/bin/ls -A "$repo")" == $'bin\ngo.mod\nscripts\nuser bmc\nuser image.tar' ]]
+    [[ "$(/bin/ls -A "$repo")" == $'bin\ngo.mod\nscripts\ntools\nuser bmc\nuser image.tar' ]]
 }
 
 # 非 CI 保留原默认值，CI 不覆盖调用方设置，也不新增未设置的变量。
@@ -190,7 +206,7 @@ cmp "$work/expected" "$TEST_RECORD/go-env"
 printf '%s\n' 0 linux > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/build-env"
 grep -Fxq 'https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64' "$TEST_RECORD/curl"
-grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/runc' "$TEST_RECORD/checksum"
+grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"
 grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
 grep -Fxq './integration' "$TEST_RECORD/go-test"
 
@@ -224,12 +240,12 @@ printf '%s\n' 0 linux > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/build-env"
 grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
 grep -Fq 'v1.6.1/runc.amd64' "$TEST_RECORD/curl"
-grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/runc' "$TEST_RECORD/checksum"
+grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"
 TEST_ARCH=arm64 BMC_BIN= run 0
-grep -Fq 'ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5  bin/runc' "$TEST_RECORD/checksum"
+grep -Fq 'ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5  bin/.runc.' "$TEST_RECORD/checksum"
 TEST_ARCH=other BMC_BIN= run 1
-TEST_CURL_STATUS=27 BMC_BIN= run 27
-TEST_CHECKSUM_STATUS=28 BMC_BIN= run 28
+TEST_CURL_STATUS=27 BMC_BIN= run 1
+TEST_CHECKSUM_STATUS=28 BMC_BIN= run 1
 TEST_FAIL_COMMAND=build TEST_GO_STATUS=24 BMC_BIN= run 24
 TEST_SIGNAL=build BMC_BIN= run 143
 [[ -e "$TEST_RECORD/survived-signal" && -e "$TEST_RECORD/test-cleanup" ]]
@@ -248,6 +264,28 @@ mkdir "$work/minimal"
 for tool in dirname uname id mktemp rm bash; do ln -s "$(command -v "$tool")" "$work/minimal/$tool"; done
 PATH="$work/minimal" run 1
 grep -q go "$work/output"
+
+# 缺少 jq 时只允许 Darwin 的容器自动安装，不能修改 Linux 宿主。
+export TEST_JQ="$(command -v jq)" TEST_JQ_PATH="$work/without-jq"
+mkdir "$TEST_JQ_PATH"
+for tool in dirname uname id mktemp rm bash go cp mkdir curl sha256sum awk cat chmod ln apt-get docker; do
+    ln -s "$(command -v "$tool")" "$TEST_JQ_PATH/$tool"
+done
+PATH="$TEST_JQ_PATH" BMC_BIN= run 1
+grep -Fq '缺少依赖：jq' "$work/output"
+[[ ! -e "$TEST_RECORD/apt-get" ]]
+PATH="$TEST_JQ_PATH" run 0
+[[ ! -e "$TEST_RECORD/apt-get" ]]
+PATH="$TEST_JQ_PATH" TEST_OS=Darwin BMC_BIN= run 0
+printf '%s\n' update 'install -y --no-install-recommends jq' > "$work/expected"
+cmp "$work/expected" "$TEST_RECORD/apt-get"
+rm "$TEST_JQ_PATH/jq" "$TEST_RECORD/apt-get"
+PATH="$TEST_JQ_PATH" TEST_OS=Darwin BMC_BIN= TEST_APT_UPDATE_STATUS=38 run 38
+[[ "$(< "$TEST_RECORD/apt-get")" == update ]]
+rm "$TEST_RECORD/apt-get"
+PATH="$TEST_JQ_PATH" TEST_OS=Darwin BMC_BIN= TEST_APT_INSTALL_STATUS=39 run 39
+cmp "$work/expected" "$TEST_RECORD/apt-get"
+[[ ! -e "$TEST_JQ_PATH/jq" ]]
 
 # Darwin 只读挂载源码及镜像，无镜像构建、Docker socket 或宿主二进制。
 export TEST_OS=Darwin
@@ -315,8 +353,9 @@ for TEST_OS in Linux Darwin; do
         BMC_BIN= run 0
         printf '%s\n' --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output bin/runc \
             "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" > "$work/expected"
-        cmp "$work/expected" "$TEST_RECORD/curl"
-        grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/runc' "$TEST_RECORD/checksum"
+        grep -Fxq "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" "$TEST_RECORD/curl"
+        grep -Eq '^bin/\.runc\.' "$TEST_RECORD/curl"
+        grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"
     done
 done
 export TEST_OS=Other

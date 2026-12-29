@@ -10,6 +10,9 @@ mkdir -p "$repo/scripts" "$work/tools" "$work/elsewhere" "$work/record"
 [[ -x "$root/scripts/faker-linux.sh" ]] || { printf '启动脚本不存在或不可执行\n' >&2; exit 1; }
 cp "$root/scripts/faker-linux.sh" "$repo/scripts/"
 printf 'module fixture\n\ngo 1.25.0\n' > "$repo/go.mod"
+cp "$root/scripts/download-runc.sh" "$repo/scripts/"
+mkdir -p "$repo/tools/runc"
+printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 export TEST_RECORD="$work/record" PATH="$work/tools:$PATH"
 unset GITHUB_RELEASE_PROXY_PREFIX
 cat > "$work/tools/docker" <<'STUB'
@@ -48,6 +51,11 @@ fi
 STUB
 cat > "$work/tools/curl" <<'STUB'
 #!/bin/bash
+url=${!#}
+if [[ "$url" == https://api.github.com/* ]]; then
+    printf '{"tag_name":"v1.6.1","assets":[{"name":"runc.amd64","digest":"sha256:6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8"},{"name":"runc.arm64","digest":"sha256:ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5"}]}'
+    exit
+fi
 printf '%s\n' "$@" > "$TEST_RECORD/curl"
 while [[ "$1" != --output ]]; do shift; done
 printf '%s' "${TEST_DOWNLOAD_CONTENT:-${TEST_ARCH:-amd64}}" > "$2"

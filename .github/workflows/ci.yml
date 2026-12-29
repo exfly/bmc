@@ -25,7 +25,7 @@ jobs:
         version: v2.14.0
         install-only: true
     - name: Test entrypoint scripts
-      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/faker-linux_test.sh && bash scripts/build_test.sh && bash scripts/lint_test.sh && bash scripts/ci_test.sh
+      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/faker-linux_test.sh && bash scripts/build_test.sh && bash scripts/dependencies_test.sh && bash scripts/lint_test.sh && bash scripts/ci_test.sh
     - name: Run CI checks
       timeout-minutes: 20
       env:
