@@ -8,8 +8,9 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/exfly/bmc/pkg/debug"
 	"github.com/samber/oops"
+
+	"github.com/exfly/bmc/pkg/debug"
 )
 
 func execCmd(ctx context.Context, bin string, args ...string) (string, error) {

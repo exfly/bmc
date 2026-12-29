@@ -1,13 +1,16 @@
-package main
+package main_test
 
 import (
-	"os"
+	"os/exec"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMainHelp(t *testing.T) {
-	old := os.Args
-	os.Args = []string{"bmc", "--help"}
-	t.Cleanup(func() { os.Args = old })
-	main()
+	t.Parallel()
+	command := exec.CommandContext(t.Context(), "go", "run", ".", "--help")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.Contains(t, string(output), "Usage:")
 }

@@ -11,12 +11,16 @@ import (
 )
 
 func TestDistributionOSRelease(t *testing.T) {
+	t.Parallel()
+
 	directory := os.Getenv("BMC_DISTRO_IMAGES")
 	if directory == "" {
 		t.Skip("single-image mode: BMC_DISTRO_IMAGES is not set")
 	}
-	for _, image := range distributionImages {
+	for _, image := range distributionImages() {
 		t.Run(image.name, func(t *testing.T) {
+			t.Parallel()
+
 			s := newSuite(t)
 			s.image = filepath.Join(directory, image.name+".tar")
 			info, err := os.Stat(s.image)

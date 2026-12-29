@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,125 +24,39 @@ type fixtureLayer struct {
 }
 
 func buildImageFixture(source, destination string, overrides map[string]any, layers []fixtureLayer) error {
-	input, err := os.Open(source)
+	files, err := readFixtureFiles(source)
 	if err != nil {
 		return err
 	}
-	defer input.Close()
-	files := map[string][]byte{}
-	tr := tar.NewReader(input)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if h.Typeflag == tar.TypeDir {
-			continue
-		}
-		files[h.Name], err = io.ReadAll(tr)
-		if err != nil {
-			return err
-		}
-	}
-	var manifests []map[string]json.RawMessage
-	if err := json.Unmarshal(files["manifest.json"], &manifests); err != nil {
+	manifests, configName, config, err := fixtureConfig(files, overrides)
+	if err != nil {
 		return err
-	}
-	if len(manifests) != 1 {
-		return fmt.Errorf("fixture requires one manifest")
 	}
 	manifest := manifests[0]
-	var configName string
-	if err := json.Unmarshal(manifest["Config"], &configName); err != nil {
-		return err
-	}
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(files[configName], &config); err != nil {
-		return err
-	}
-	var settings map[string]json.RawMessage
-	if err := json.Unmarshal(config["config"], &settings); err != nil {
-		return err
-	}
-	if settings == nil {
-		settings = map[string]json.RawMessage{}
-	}
-	for key, value := range overrides {
-		settings[key], err = json.Marshal(value)
-		if err != nil {
-			return err
-		}
-	}
 	var names []string
-	if raw := manifest["Layers"]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &names); err != nil {
-			return err
-		}
+	if errInner := decodeFixtureField(manifest["Layers"], &names); errInner != nil {
+		return errInner
 	}
 	rootfs := map[string]json.RawMessage{}
-	if raw := config["rootfs"]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &rootfs); err != nil {
-			return err
-		}
+	if errInner := decodeFixtureField(config["rootfs"], &rootfs); errInner != nil {
+		return errInner
 	}
 	var diffIDs []string
-	if raw := rootfs["diff_ids"]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &diffIDs); err != nil {
-			return err
-		}
+	if errInner := decodeFixtureField(rootfs["diff_ids"], &diffIDs); errInner != nil {
+		return errInner
 	}
 	for i, layer := range layers {
-		var plain bytes.Buffer
-		tw := tar.NewWriter(&plain)
-		for _, entry := range layer.entries {
-			kind := entry.kind
-			if kind == 0 {
-				kind = tar.TypeReg
-			}
-			mode := entry.mode
-			if mode == 0 {
-				mode = 0644
-			}
-			size := int64(len(entry.body))
-			if kind != tar.TypeReg {
-				size = 0
-			}
-			if err := tw.WriteHeader(&tar.Header{Name: entry.name, Mode: mode, Typeflag: kind, Linkname: entry.link, Size: size}); err != nil {
-				return err
-			}
-			if size > 0 {
-				if _, err := io.WriteString(tw, entry.body); err != nil {
-					return err
-				}
-			}
+		data, diffID, errInner := encodeFixtureLayer(layer)
+		if errInner != nil {
+			return errInner
 		}
-		if err := tw.Close(); err != nil {
-			return err
-		}
-		diffIDs = append(diffIDs, fmt.Sprintf("sha256:%x", sha256.Sum256(plain.Bytes())))
+		diffIDs = append(diffIDs, diffID)
 		name := fmt.Sprintf("bmc-fixture-%d/layer.tar", i)
-		data := plain.Bytes()
 		if layer.gzip {
-			var compressed bytes.Buffer
-			gz := gzip.NewWriter(&compressed)
-			if _, err := gz.Write(data); err != nil {
-				return err
-			}
-			if err := gz.Close(); err != nil {
-				return err
-			}
-			data = compressed.Bytes()
 			name += ".gz"
 		}
 		files[name] = data
 		names = append(names, name)
-	}
-	config["config"], err = json.Marshal(settings)
-	if err != nil {
-		return err
 	}
 	rootfs["type"] = json.RawMessage(`"layers"`)
 	rootfs["diff_ids"], err = json.Marshal(diffIDs)
@@ -171,6 +86,37 @@ func buildImageFixture(source, destination string, overrides map[string]any, lay
 	if err != nil {
 		return err
 	}
+	return writeFixtureFiles(destination, files)
+}
+
+func readFixtureFiles(source string) (map[string][]byte, error) {
+	input, err := os.Open(source)
+	if err != nil {
+		return nil, err
+	}
+	defer input.Close()
+	files := map[string][]byte{}
+	tr := tar.NewReader(input)
+	for {
+		h, errInner := tr.Next()
+		if errors.Is(errInner, io.EOF) {
+			break
+		}
+		if errInner != nil {
+			return nil, errInner
+		}
+		if h.Typeflag == tar.TypeDir {
+			continue
+		}
+		files[h.Name], errInner = io.ReadAll(tr)
+		if errInner != nil {
+			return nil, errInner
+		}
+	}
+	return files, nil
+}
+
+func writeFixtureFiles(destination string, files map[string][]byte) error {
 	output, err := os.Create(destination)
 	if err != nil {
 		return err
@@ -184,15 +130,110 @@ func buildImageFixture(source, destination string, overrides map[string]any, lay
 	sort.Strings(keys)
 	for _, name := range keys {
 		data := files[name]
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(data))}); err != nil {
-			return err
+		if errInner := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(data))}); errInner != nil {
+			return errInner
 		}
-		if _, err := tw.Write(data); err != nil {
-			return err
+		if _, errInner := tw.Write(data); errInner != nil {
+			return errInner
 		}
 	}
-	if err := tw.Close(); err != nil {
-		return err
+	if errInner := tw.Close(); errInner != nil {
+		return errInner
 	}
 	return output.Close()
+}
+
+func encodeFixtureLayer(layer fixtureLayer) ([]byte, string, error) {
+	var plain bytes.Buffer
+	tw := tar.NewWriter(&plain)
+	for _, entry := range layer.entries {
+		kind := entry.kind
+		if kind == 0 {
+			kind = tar.TypeReg
+		}
+		mode := entry.mode
+		if mode == 0 {
+			mode = 0644
+		}
+		size := int64(len(entry.body))
+		if kind != tar.TypeReg {
+			size = 0
+		}
+		if errInner := tw.WriteHeader(
+			&tar.Header{Name: entry.name, Mode: mode, Typeflag: kind, Linkname: entry.link, Size: size},
+		); errInner != nil {
+			return nil, "", errInner
+		}
+		if size > 0 {
+			if _, errInner := io.WriteString(tw, entry.body); errInner != nil {
+				return nil, "", errInner
+			}
+		}
+	}
+	if errInner := tw.Close(); errInner != nil {
+		return nil, "", errInner
+	}
+	diffID := fmt.Sprintf("sha256:%x", sha256.Sum256(plain.Bytes()))
+	data := plain.Bytes()
+	if layer.gzip {
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		if _, errInner := gz.Write(data); errInner != nil {
+			return nil, "", errInner
+		}
+		if errInner := gz.Close(); errInner != nil {
+			return nil, "", errInner
+		}
+		data = compressed.Bytes()
+	}
+	return data, diffID, nil
+}
+
+func fixtureConfig(
+	files map[string][]byte,
+	overrides map[string]any,
+) ([]map[string]json.RawMessage, string, map[string]json.RawMessage, error) {
+	var manifests []map[string]json.RawMessage
+	if errInner := json.Unmarshal(files["manifest.json"], &manifests); errInner != nil {
+		return nil, "", nil, errInner
+	}
+	if len(manifests) != 1 {
+		return nil, "", nil, fmt.Errorf("fixture requires one manifest")
+	}
+	manifest := manifests[0]
+	var configName string
+	if errInner := json.Unmarshal(manifest["Config"], &configName); errInner != nil {
+		return nil, "", nil, errInner
+	}
+	var config map[string]json.RawMessage
+	if errInner := json.Unmarshal(files[configName], &config); errInner != nil {
+		return nil, "", nil, errInner
+	}
+	var settings map[string]json.RawMessage
+	if errInner := json.Unmarshal(config["config"], &settings); errInner != nil {
+		return nil, "", nil, errInner
+	}
+	if settings == nil {
+		settings = map[string]json.RawMessage{}
+	}
+	for key, value := range overrides {
+		raw, err := json.Marshal(value)
+		settings[key] = raw
+		if err != nil {
+			return nil, "", nil, err
+		}
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	config["config"] = raw
+	return manifests, configName, config, nil
+}
+
+func decodeFixtureField(raw json.RawMessage, target any) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, target)
 }

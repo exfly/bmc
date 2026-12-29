@@ -1,4 +1,4 @@
-package cmd
+package cmd_test
 
 import (
 	"bytes"
@@ -9,22 +9,28 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/exfly/bmc/cmd"
+
 	"github.com/stretchr/testify/require"
 )
 
 func TestFileExistsStatError(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "loop")
 	require.NoError(t, os.Symlink(path, path))
-	require.False(t, fileExists(path))
+	require.False(t, cmd.FileExists(path))
 }
 
 func TestFileExists(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	path := filepath.Join(dir, "file")
-	require.False(t, fileExists(path))
-	require.False(t, fileExists(dir))
+	require.False(t, cmd.FileExists(path))
+	require.False(t, cmd.FileExists(dir))
 	require.NoError(t, os.WriteFile(path, nil, 0600))
-	require.True(t, fileExists(path))
+	require.True(t, cmd.FileExists(path))
 }
 
 func TestExecCommands(t *testing.T) {
@@ -40,22 +46,25 @@ func TestExecCommands(t *testing.T) {
 	})
 	ctx := context.Background()
 	t.Setenv("BMC_TEST_VALUE", "kept")
-	out, err := execCmd(ctx, "/bin/sh", "-c", `printf '%s:%s' "$BMC_TEST_VALUE" "$1"`, "test", "a b")
+	out, err := cmd.ExecCmd(ctx, "/bin/sh", "-c", `printf '%s:%s' "$BMC_TEST_VALUE" "$1"`, "test", "a b")
 	require.NoError(t, err)
 	require.Equal(t, "kept:a b", out)
 	require.Contains(t, logs.String(), "level=INFO")
 	require.Contains(t, logs.String(), "[DEBUG] /bin/sh -c")
-	out, err = execCmd(ctx, "/bin/sh", "-c", "exit 7")
+	out, err = cmd.ExecCmd(ctx, "/bin/sh", "-c", "exit 7")
 	require.Error(t, err)
 	require.Empty(t, out)
-	_, err = execCmd(ctx, filepath.Join(t.TempDir(), "missing"))
+	_, err = cmd.ExecCmd(ctx, filepath.Join(t.TempDir(), "missing"))
 	require.Error(t, err)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = execCmd(cancelled, "/bin/sh", "-c", "exit 0")
+	_, err = cmd.ExecCmd(cancelled, "/bin/sh", "-c", "exit 0")
 	require.ErrorIs(t, err, context.Canceled)
 	dir := t.TempDir()
-	require.NoError(t, execCmdInteract(ctx, dir, "/bin/sh", "-c", `printf '%s' "$BMC_TEST_VALUE" > value; pwd > cwd`))
+	require.NoError(
+		t,
+		cmd.ExecCmdInteract(ctx, dir, "/bin/sh", "-c", `printf '%s' "$BMC_TEST_VALUE" > value; pwd > cwd`),
+	)
 	require.Contains(t, logs.String(), "> value; pwd > cwd")
 	value, err := os.ReadFile(filepath.Join(dir, "value"))
 	require.NoError(t, err)
@@ -67,7 +76,7 @@ func TestExecCommands(t *testing.T) {
 	expected, err := filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
 	require.Equal(t, expected, actual)
-	require.Error(t, execCmdInteract(ctx, dir, "/bin/sh", "-c", "exit 9"))
-	require.Error(t, execCmdInteract(ctx, filepath.Join(dir, "missing"), "/bin/sh"))
-	require.ErrorIs(t, execCmdInteract(cancelled, dir, "/bin/sh"), context.Canceled)
+	require.Error(t, cmd.ExecCmdInteract(ctx, dir, "/bin/sh", "-c", "exit 9"))
+	require.Error(t, cmd.ExecCmdInteract(ctx, filepath.Join(dir, "missing"), "/bin/sh"))
+	require.ErrorIs(t, cmd.ExecCmdInteract(cancelled, dir, "/bin/sh"), context.Canceled)
 }

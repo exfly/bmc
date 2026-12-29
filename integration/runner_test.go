@@ -28,19 +28,19 @@ type suite struct {
 }
 
 type lockedBuffer struct {
-	sync.Mutex
+	mutex  sync.Mutex
 	buffer bytes.Buffer
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.Lock()
-	defer b.Unlock()
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
 	return b.buffer.Write(p)
 }
 
 func (b *lockedBuffer) text() string {
-	b.Lock()
-	defer b.Unlock()
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
 	return b.buffer.String()
 }
 
@@ -71,7 +71,16 @@ type running struct {
 
 func (s suite) removeDirectory(directory string, readFile func(string) ([]byte, error)) error {
 	if s.cleanupFailed != nil && s.cleanupFailed.Load() {
-		return fmt.Errorf("preserve temporary directory %q after cleanup failure; recovery: %q ps --data-root %q -aq; %q stop --data-root %q -t 0 ID; %q rm --data-root %q ID", directory, s.binary, s.dataRoot, s.binary, s.dataRoot, s.binary, s.dataRoot)
+		return fmt.Errorf(
+			"preserve temporary directory %q after cleanup failure; recovery: %q ps --data-root %q -aq; %q stop --data-root %q -t 0 ID; %q rm --data-root %q ID",
+			directory,
+			s.binary,
+			s.dataRoot,
+			s.binary,
+			s.dataRoot,
+			s.binary,
+			s.dataRoot,
+		)
 	}
 	return removeIntegrationDirectory(directory, readFile)
 }
@@ -92,13 +101,13 @@ func (s suite) cleanupContainers(remove bool) (cleanupErr error) {
 		return fmt.Errorf("cleanup ps: %w", err)
 	}
 	var failures []error
-	for _, id := range strings.Fields(string(list)) {
+	for id := range strings.FieldsSeq(string(list)) {
 		args := []string{"stop", "--data-root", s.dataRoot, "-t", "0", id}
 		if remove {
 			args = []string{"rm", "--data-root", s.dataRoot, id}
 		}
-		if output, err := exec.CommandContext(ctx, s.binary, args...).CombinedOutput(); err != nil {
-			failures = append(failures, fmt.Errorf("cleanup %q: %w: %s", args, err, output))
+		if output, errInner := exec.CommandContext(ctx, s.binary, args...).CombinedOutput(); errInner != nil {
+			failures = append(failures, fmt.Errorf("cleanup %q: %w: %s", args, errInner, output))
 		}
 	}
 	return errors.Join(failures...)
@@ -170,12 +179,12 @@ func (s suite) run(t *testing.T, options []string, input string, args ...string)
 	require.NoError(t, err)
 	t.Cleanup(func() { stdin.Close() })
 	{
-		_, err := io.WriteString(stdin, input)
-		require.NoError(t, err)
+		_, errInner := io.WriteString(stdin, input)
+		require.NoError(t, errInner)
 	}
 	{
-		_, err := stdin.Seek(0, 0)
-		require.NoError(t, err)
+		_, errInner := stdin.Seek(0, 0)
+		require.NoError(t, errInner)
 	}
 	return s.startIO(t, options, stdin, false, args...).wait(t)
 }
@@ -186,7 +195,14 @@ func (p *running) wait(t *testing.T) result {
 	if p.readDone != nil {
 		<-p.readDone
 	}
-	require.NoError(t, p.ctx.Err(), "command timed out: %v\nstdout: %s\nstderr: %s", p.ctx.Err(), p.stdout.text(), p.stderr.text())
+	require.NoError(
+		t,
+		p.ctx.Err(),
+		"command timed out: %v\nstdout: %s\nstderr: %s",
+		p.ctx.Err(),
+		p.stdout.text(),
+		p.stderr.text(),
+	)
 	if p.err != nil {
 		var exit *exec.ExitError
 		require.ErrorAs(t, p.err, &exit, "wait: %v", p.err)
@@ -199,14 +215,28 @@ func (p *running) await(t *testing.T, want string) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if bytes.Contains([]byte(p.stdout.text()), []byte(want)) {
+		if strings.Contains(p.stdout.text(), want) {
 			return
 		}
 		select {
 		case <-p.ctx.Done():
-			require.FailNowf(t, "command timed out", "waiting for %q: %v; output: %s", want, p.ctx.Err(), p.stdout.text())
+			require.FailNowf(
+				t,
+				"command timed out",
+				"waiting for %q: %v; output: %s",
+				want,
+				p.ctx.Err(),
+				p.stdout.text(),
+			)
 		case <-p.done:
-			require.FailNowf(t, "command exited early", "exited before %q; stdout: %s; stderr: %s", want, p.stdout.text(), p.stderr.text())
+			require.FailNowf(
+				t,
+				"command exited early",
+				"exited before %q; stdout: %s; stderr: %s",
+				want,
+				p.stdout.text(),
+				p.stderr.text(),
+			)
 		case <-ticker.C:
 		}
 	}
@@ -217,33 +247,37 @@ func (p *running) readTerminal(t *testing.T, master *os.File) {
 	p.readDone = make(chan struct{})
 	go func() {
 		defer close(p.readDone)
-		buffer := make([]byte, 8192)
-		for {
-			fds := []unix.PollFd{{Fd: int32(master.Fd()), Events: unix.POLLIN}}
-			n, err := unix.Poll(fds, 50)
-			if errors.Is(err, syscall.EINTR) {
-				continue
-			}
-			if err != nil {
-				return
-			}
-			if n > 0 {
-				count, err := master.Read(buffer)
-				if count > 0 {
-					_, _ = p.stdout.Write(buffer[:count])
-				}
-				if err != nil {
-					return
-				}
-				continue
-			}
-			select {
-			case <-p.done:
-				return
-			case <-p.ctx.Done():
-				return
-			default:
-			}
-		}
+		p.copyTerminal(master)
 	}()
+}
+
+func (p *running) copyTerminal(master *os.File) {
+	buffer := make([]byte, 8192)
+	for {
+		fds := []unix.PollFd{{Fd: int32(master.Fd()), Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, 50)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		if n > 0 {
+			count, errInner := master.Read(buffer)
+			if count > 0 {
+				_, _ = p.stdout.Write(buffer[:count])
+			}
+			if errInner != nil {
+				return
+			}
+			continue
+		}
+		select {
+		case <-p.done:
+			return
+		case <-p.ctx.Done():
+			return
+		default:
+		}
+	}
 }

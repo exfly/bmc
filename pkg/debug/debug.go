@@ -4,34 +4,24 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 )
 
-type Debug func(format string, v ...interface{})
-
-var hookGetEnv = func() string {
-	return os.Getenv("DEBUG")
-}
-
-var hookPrint = func(input string) {
-	slog.Info(input)
-}
+type Debug func(format string, v ...any)
 
 func Init(flag string) Debug {
-	enable := false
+	return newDebug(flag, os.Getenv("DEBUG"), func(message string) {
+		logger := slog.Default()
+		logger.Info(message)
+	})
+}
 
-	env := hookGetEnv()
-	parts := strings.Split(env, ",")
-	for _, part := range parts {
-		if part == flag {
-			enable = true
-			break
-		}
-	}
-
-	return func(format string, v ...interface{}) {
-		if enable {
-			hookPrint(fmt.Sprintf(format, v...))
+func newDebug(flag, env string, logMessage func(string)) Debug {
+	enabled := slices.Contains(strings.Split(env, ","), flag)
+	return func(format string, v ...any) {
+		if enabled {
+			logMessage(fmt.Sprintf(format, v...))
 		}
 	}
 }

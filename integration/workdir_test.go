@@ -5,6 +5,8 @@ package integration_test
 import "testing"
 
 func TestWorkdir(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, image, override, want string
 		code                        int
@@ -16,6 +18,8 @@ func TestWorkdir(t *testing.T) {
 		{"file_rejected", "", "/bin/sh", "", 125},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			s := newSuite(t).variant(t, map[string]any{"WorkingDir": tc.image})
 			var options []string
 			if tc.override != "" {

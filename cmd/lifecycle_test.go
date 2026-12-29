@@ -1,15 +1,16 @@
-package cmd
+package cmd_test
 
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/exfly/bmc/cmd"
 
 	"github.com/stretchr/testify/require"
 )
@@ -49,9 +50,9 @@ esac
 	return bin
 }
 
-func lifecycleDeps(t *testing.T, block bool) runDependencies {
+func lifecycleDeps(t *testing.T, block bool) cmd.RunDependencies {
 	bin := lifecycleRuntime(t)
-	return runDependencies{platform: "linux", runtime: func(bundle string) (string, error) {
+	return cmd.RunDependencies{Platform: "linux", Runtime: func(bundle string) (string, error) {
 		if block {
 			require.NoError(t, os.WriteFile(filepath.Join(bundle, "block"), nil, 0600))
 		}
@@ -59,9 +60,9 @@ func lifecycleDeps(t *testing.T, block bool) runDependencies {
 	}}
 }
 
-func lifecycleCLI(t *testing.T, deps runDependencies, root, name string, args ...string) (string, error) {
+func lifecycleCLI(t *testing.T, deps cmd.RunDependencies, root, name string, args ...string) (string, error) {
 	t.Helper()
-	command := newLifecycleCommand(name, deps)
+	command := cmd.NewLifecycleCommand(name, deps)
 	var out bytes.Buffer
 	command.SetOut(&out)
 	command.SetErr(&bytes.Buffer{})
@@ -78,11 +79,15 @@ func testDataRoot(t *testing.T) string {
 }
 
 func TestLifecycleRetainRemoveAndAutoRemove(t *testing.T) {
+	t.Parallel()
+
 	for _, auto := range []bool{false, true} {
-		t.Run(fmt.Sprint(auto), func(t *testing.T) {
+		t.Run(strconv.FormatBool(auto), func(t *testing.T) {
+			t.Parallel()
+
 			root := testDataRoot(t)
 			deps := lifecycleDeps(t, false)
-			command := newRunCommand(deps)
+			command := cmd.NewRunCommand(deps)
 			args := []string{"--data-root", root}
 			if auto {
 				args = append(args, "--rm")
@@ -92,7 +97,7 @@ func TestLifecycleRetainRemoveAndAutoRemove(t *testing.T) {
 			command.SetOut(&out)
 			command.SetErr(&bytes.Buffer{})
 			runErr := command.Execute()
-			require.Equal(t, 7, exitCode(runErr), "%v", runErr)
+			require.Equal(t, 7, cmd.ExitCode(runErr), "%v", runErr)
 			require.Equal(t, "workload", out.String())
 			got, err := lifecycleCLI(t, deps, root, "ps", "-aq")
 			require.NoError(t, err)
@@ -119,19 +124,23 @@ func TestLifecycleRetainRemoveAndAutoRemove(t *testing.T) {
 }
 
 func TestLifecycleStopAndConcurrentRemove(t *testing.T) {
+	t.Parallel()
+
 	for _, force := range []bool{false, true} {
-		t.Run(fmt.Sprint(force), func(t *testing.T) {
+		t.Run(strconv.FormatBool(force), func(t *testing.T) {
+			t.Parallel()
+
 			root := testDataRoot(t)
 			deps := lifecycleDeps(t, true)
-			original := deps.runtime
-			deps.runtime = func(bundle string) (string, error) {
+			original := deps.Runtime
+			deps.Runtime = func(bundle string) (string, error) {
 				bin, err := original(bundle)
 				if force {
 					require.NoError(t, os.WriteFile(filepath.Join(bundle, "ignore-term"), nil, 0600))
 				}
 				return bin, err
 			}
-			command := newRunCommand(deps)
+			command := cmd.NewRunCommand(deps)
 			command.SetOut(&bytes.Buffer{})
 			command.SetErr(&bytes.Buffer{})
 			command.SetArgs([]string{"--data-root", root, dockerArchive(t, `{"Cmd":["echo"]}`)})
@@ -156,7 +165,7 @@ func TestLifecycleStopAndConcurrentRemove(t *testing.T) {
 			require.ErrorContains(t, err, "active")
 			_, err = lifecycleCLI(t, deps, root, "stop", "-t", "0", id)
 			require.NoError(t, err)
-			require.Equal(t, 7, exitCode(<-done))
+			require.Equal(t, 7, cmd.ExitCode(<-done))
 			signals, err := os.ReadFile(filepath.Join(root, id, "signals"))
 			require.NoError(t, err)
 			require.True(t, strings.HasPrefix(string(signals), "TERM\n"))
@@ -170,15 +179,17 @@ func TestLifecycleStopAndConcurrentRemove(t *testing.T) {
 }
 
 func TestLifecycleStopEachIDGetsFullTimeout(t *testing.T) {
+	t.Parallel()
+
 	root := testDataRoot(t)
 	var ids []string
 	for range 3 {
-		bundle, lease, err := newContainer(root)
+		bundle, lease, err := cmd.NewContainer(root)
 		require.NoError(t, err)
 		require.NoError(t, lease.Close())
 		id := filepath.Base(bundle)
 		ids = append(ids, id)
-		require.NoError(t, writeMetadata(bundle, containerMetadata{Version: 1, ID: id, Status: "running"}))
+		require.NoError(t, cmd.WriteMetadata(bundle, cmd.ContainerMetadata{Version: 1, ID: id, Status: "running"}))
 	}
 	bin := fixedRuntime(t, `bundle=${2%/state}
 case "$3" in
@@ -191,17 +202,17 @@ state)
  printf '{"id":"%s","status":"%s"}' "$4" "$status";;
 esac
 `)
-	deps := runDependencies{runtime: func(string) (string, error) { return bin, nil }}
+	deps := cmd.RunDependencies{Runtime: func(string) (string, error) { return bin, nil }}
 	out, err := lifecycleCLI(t, deps, root, "stop", append([]string{"-t", "8"}, ids...)...)
 	require.NoError(t, err)
 	require.Equal(t, strings.Join(ids, "\n")+"\n", out)
 	for _, id := range ids {
 		var timestamps []int64
 		for _, signal := range []string{"TERM", "KILL"} {
-			raw, err := os.ReadFile(filepath.Join(root, id, signal))
-			require.NoError(t, err)
-			seconds, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-			require.NoError(t, err)
+			raw, errInner := os.ReadFile(filepath.Join(root, id, signal))
+			require.NoError(t, errInner)
+			seconds, errInner := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+			require.NoError(t, errInner)
 			timestamps = append(timestamps, seconds)
 		}
 		require.GreaterOrEqual(t, timestamps[1]-timestamps[0], int64(8), "container %s lost TERM wait time", id)
@@ -209,6 +220,8 @@ esac
 }
 
 func TestLifecycleRejectsUnknownAndUnsafeData(t *testing.T) {
+	t.Parallel()
+
 	root := testDataRoot(t)
 	deps := lifecycleDeps(t, false)
 	for _, id := range []string{"../outside", "unknown", strings.Repeat("a", 32)} {

@@ -11,11 +11,16 @@ import (
 )
 
 func TestMountSource(t *testing.T) {
+	t.Parallel()
+
 	t.Run("existing_directory", func(t *testing.T) {
+		t.Parallel()
+
 		s := newSuite(t)
 		dir := t.TempDir()
 		writeFixture(t, dir, "value", "existing", 0644)
-		s.run(t, []string{"--mount", "src=" + dir + ",dst=/data"}, "", "/bin/cat", "/data/value").check(t, 0, "existing")
+		s.run(t, []string{"--mount", "src=" + dir + ",dst=/data"}, "", "/bin/cat", "/data/value").
+			check(t, 0, "existing")
 	})
 	for _, tc := range []struct {
 		name, flag, target string
@@ -23,6 +28,8 @@ func TestMountSource(t *testing.T) {
 		created            bool
 	}{{"mount_missing", "--mount", "/data", 125, false}, {"volume_creates", "-v", "/data", 0, true}, {"invalid_target_no_create", "-v", "/", 125, false}, {"relative_target_no_create", "-v", "relative", 125, false}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			s := newSuite(t)
 			source := filepath.Join(t.TempDir(), "missing")
 			value := source + ":" + tc.target
@@ -34,9 +41,9 @@ func TestMountSource(t *testing.T) {
 			if tc.created {
 				require.NoError(t, err, "source not created: %v", err)
 				require.True(t, info.IsDir(), "source not created: %v", err)
-				raw, err := os.ReadFile(filepath.Join(source, "marker"))
-				require.NoError(t, err, "mounted source = %q, %v", raw, err)
-				require.Equal(t, "created\n", string(raw), "mounted source = %q, %v", raw, err)
+				raw, errInner := os.ReadFile(filepath.Join(source, "marker"))
+				require.NoError(t, errInner, "mounted source = %q, %v", raw, errInner)
+				require.Equal(t, "created\n", string(raw), "mounted source = %q, %v", raw, errInner)
 			} else {
 				require.ErrorIs(t, err, os.ErrNotExist, "unexpected source: %v", err)
 			}

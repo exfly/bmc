@@ -1,10 +1,13 @@
-package cmd
+package cmd_test
 
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/exfly/bmc/cmd"
 
 	"github.com/creack/pty"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
@@ -12,6 +15,8 @@ import (
 )
 
 func TestSpecConsoleSize(t *testing.T) {
+	t.Parallel()
+
 	master, slave, err := pty.Open()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
@@ -23,8 +28,6 @@ func TestSpecConsoleSize(t *testing.T) {
 	file, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = file.Close() })
-	stdin, stdout, stderr := os.Stdin, os.Stdout, os.Stderr
-	t.Cleanup(func() { os.Stdin, os.Stdout, os.Stderr = stdin, stdout, stderr })
 	for _, tc := range []struct {
 		name                  string
 		terminal, interactive bool
@@ -41,30 +44,35 @@ func TestSpecConsoleSize(t *testing.T) {
 		{name: "read failure", terminal: true, interactive: true, in: file, out: slave, errOut: slave, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			os.Stdin, os.Stdout, os.Stderr = tc.in, tc.out, tc.errOut
-			defer func() { os.Stdin, os.Stdout, os.Stderr = stdin, stdout, stderr }()
-			bundle, image := specFixture(t)
-			err := writeSpec(bundle, image, runOptions{terminal: tc.terminal, interactive: tc.interactive}, nil)
+			t.Parallel()
+
+			var process spec.Process
+			errInner := cmd.SetConsoleSize(
+				&process,
+				cmd.RunOptions{Terminal: tc.terminal, Interactive: tc.interactive},
+				tc.in,
+				tc.out,
+				tc.errOut,
+			)
 			if tc.wantError {
-				require.ErrorContains(t, err, "read terminal size")
-				require.NoFileExists(t, filepath.Join(bundle, "config.json"))
+				require.ErrorContains(t, errInner, "read terminal size")
 				return
 			}
-			require.NoError(t, err)
-			raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
-			require.NoError(t, err)
-			var got spec.Spec
-			require.NoError(t, json.Unmarshal(raw, &got))
-			require.Equal(t, tc.terminal, got.Process.Terminal)
-			require.Equal(t, tc.want, got.Process.ConsoleSize)
+			require.NoError(t, errInner)
+			require.Equal(t, tc.terminal, process.Terminal)
+			require.Equal(t, tc.want, process.ConsoleSize)
 		})
 	}
 }
 
 func TestSpecMountTargets(t *testing.T) {
+	t.Parallel()
+
 	for _, flag := range []string{"mount", "volume"} {
 		for _, name := range []string{"absolute root alias", "relative root alias", "alias", "duplicate alias", "nested", "parent last", "network files", "network alias", "launcher alias", "link loop", "previous alias", "previous root alias", "previous link loop"} {
 			t.Run(flag+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
 				bundle, image := specFixture(t)
 				rootfs := filepath.Join(bundle, "rootfs")
 				targets := []string{"/alias"}
@@ -102,16 +110,12 @@ func TestSpecMountTargets(t *testing.T) {
 				}
 				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(rootfs, link)), 0755))
 				require.NoError(t, os.Symlink(target, filepath.Join(rootfs, link)))
-				options := runOptions{}
+				options := cmd.RunOptions{}
 				for _, destination := range targets {
 					source := t.TempDir()
-					if flag == "mount" {
-						options.mounts = append(options.mounts, "src="+source+",dst="+destination)
-					} else {
-						options.volumes = append(options.volumes, source+":"+destination)
-					}
+					addTestMount(&options, flag, source, destination)
 				}
-				err := writeSpec(bundle, image, options, nil)
+				err := cmd.WriteSpec(bundle, image, options, nil)
 				if name != "alias" {
 					require.Error(t, err)
 					return
@@ -133,30 +137,34 @@ func TestMergeEnv(t *testing.T) {
 	require.NoError(t, os.Unsetenv("BMC_UNSET_TEST"))
 	filename := filepath.Join(t.TempDir(), "env")
 	writeTestFile(t, filename, []byte("# comment\n\nVALUE=file\r\nEMPTY=\nHOST_ONLY\n"))
-	got, err := mergeEnv([]string{"VALUE=image", "KEEP=old", "BMC_UNSET_TEST=remove"}, []string{filename}, []string{"VALUE=cli", "KEEP=new", "BMC_UNSET_TEST"})
+	got, err := cmd.MergeEnv(
+		[]string{"VALUE=image", "KEEP=old", "BMC_UNSET_TEST=remove"},
+		[]string{filename},
+		[]string{"VALUE=cli", "KEEP=new", "BMC_UNSET_TEST"},
+	)
 	require.NoError(t, err)
 	require.Equal(t, []string{"VALUE=cli", "KEEP=new", "EMPTY=", "HOST_ONLY=from-host"}, got)
 	for _, values := range [][]string{{"=bad"}, {"BAD\nKEY=value"}, {"KEY=bad\x00value"}} {
-		_, err := mergeEnv(nil, nil, values)
-		require.Error(t, err)
+		_, errInner := cmd.MergeEnv(nil, nil, values)
+		require.Error(t, errInner)
 	}
-	_, err = mergeEnv([]string{"=bad"}, nil, nil)
+	_, err = cmd.MergeEnv([]string{"=bad"}, nil, nil)
 	require.Error(t, err)
 	writeTestFile(t, filename, []byte("=bad\n"))
-	_, err = mergeEnv(nil, []string{filename}, nil)
+	_, err = cmd.MergeEnv(nil, []string{filename}, nil)
 	require.Error(t, err)
 	writeTestFile(t, filename, make([]byte, 70000))
-	_, err = mergeEnv(nil, []string{filename}, nil)
+	_, err = cmd.MergeEnv(nil, []string{filename}, nil)
 	require.Error(t, err)
-	_, err = mergeEnv(nil, []string{t.TempDir()}, nil)
+	_, err = cmd.MergeEnv(nil, []string{t.TempDir()}, nil)
 	require.Error(t, err)
 }
 
-func specFixture(t *testing.T) (string, *ManifestConfig) {
+func specFixture(t *testing.T) (string, *cmd.ManifestConfig) {
 	t.Helper()
 	bundle := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(bundle, "rootfs"), 0755))
-	image := &ManifestConfig{}
+	image := &cmd.ManifestConfig{}
 	writeTestFile(t, filepath.Join(bundle, "rootfs/bin/echo"), []byte("fixture"))
 	require.NoError(t, os.Chmod(filepath.Join(bundle, "rootfs/bin/echo"), 0755))
 	image.Config.Cmd = []string{"echo"}
@@ -164,11 +172,19 @@ func specFixture(t *testing.T) (string, *ManifestConfig) {
 }
 
 func TestSpecUserResolution(t *testing.T) {
+	t.Parallel()
+
 	for _, files := range []string{"both", "passwd", "group"} {
 		t.Run(files, func(t *testing.T) {
+			t.Parallel()
+
 			bundle, image := specFixture(t)
 			if files != "group" {
-				writeTestFile(t, filepath.Join(bundle, "rootfs/etc/passwd"), []byte("app:x:42:43:app:/home/app:/bin/sh\n"))
+				writeTestFile(
+					t,
+					filepath.Join(bundle, "rootfs/etc/passwd"),
+					[]byte("app:x:42:43:app:/home/app:/bin/sh\n"),
+				)
 			}
 			if files != "passwd" {
 				writeTestFile(t, filepath.Join(bundle, "rootfs/etc/group"), []byte("app:x:43:\nextra:x:44:app\n"))
@@ -177,7 +193,7 @@ func TestSpecUserResolution(t *testing.T) {
 			if files == "group" {
 				username = "42:app"
 			}
-			require.NoError(t, writeSpec(bundle, image, runOptions{user: username}, nil))
+			require.NoError(t, cmd.WriteSpec(bundle, image, cmd.RunOptions{User: username}, nil))
 			raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
 			require.NoError(t, err)
 			var got spec.Spec
@@ -194,6 +210,8 @@ func TestSpecUserResolution(t *testing.T) {
 }
 
 func TestSpecContainerAbsoluteLinks(t *testing.T) {
+	t.Parallel()
+
 	bundle, image := specFixture(t)
 	rootfs := filepath.Join(bundle, "rootfs")
 	writeTestFile(t, filepath.Join(rootfs, "accounts/passwd"), []byte("app:x:42:43::/home/app:/bin/sh\n"))
@@ -202,7 +220,7 @@ func TestSpecContainerAbsoluteLinks(t *testing.T) {
 	require.NoError(t, os.Symlink("/accounts/passwd", filepath.Join(rootfs, "etc/passwd")))
 	require.NoError(t, os.Symlink("/accounts/group", filepath.Join(rootfs, "etc/group")))
 	require.NoError(t, os.Symlink("/workspace", filepath.Join(rootfs, "work")))
-	require.NoError(t, writeSpec(bundle, image, runOptions{user: "app", workdir: "/work/new"}, nil))
+	require.NoError(t, cmd.WriteSpec(bundle, image, cmd.RunOptions{User: "app", Workdir: "/work/new"}, nil))
 	require.DirExists(t, filepath.Join(rootfs, "workspace/new"))
 	raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
 	require.NoError(t, err)
@@ -214,26 +232,34 @@ func TestSpecContainerAbsoluteLinks(t *testing.T) {
 }
 
 func TestSpecLinkErrors(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range []string{"work", "etc/passwd", "etc/group", "etc/hosts"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			bundle, image := specFixture(t)
 			link := filepath.Join(bundle, "rootfs", name)
 			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0755))
 			require.NoError(t, os.Symlink("/"+name, link))
-			options := runOptions{}
+			options := cmd.RunOptions{}
 			if name == "work" {
-				options.workdir = "/work"
+				options.Workdir = "/work"
 			}
-			require.ErrorContains(t, writeSpec(bundle, image, options, nil), "resolve")
+			require.ErrorContains(t, cmd.WriteSpec(bundle, image, options, nil), "resolve")
 		})
 	}
 }
 
 func TestSpecErrors(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range []string{"no command", "empty executable", "nul command", "nul cwd", "invalid user", "missing root", "blocked cwd", "file cwd", "config directory", "duplicate mounts", "duplicate volume", "invalid volume"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			bundle, image := specFixture(t)
-			options := runOptions{}
+			options := cmd.RunOptions{}
 			switch name {
 			case "no command":
 				image.Config.Cmd = nil
@@ -242,35 +268,37 @@ func TestSpecErrors(t *testing.T) {
 			case "nul command":
 				image.Config.Cmd = []string{"echo", "a\x00b"}
 			case "nul cwd":
-				options.workdir = "/bad\x00path"
+				options.Workdir = "/bad\x00path"
 			case "invalid user":
-				options.user = "missing"
+				options.User = "missing"
 			case "missing root":
 				require.NoError(t, os.RemoveAll(filepath.Join(bundle, "rootfs")))
 			case "blocked cwd":
 				writeTestFile(t, filepath.Join(bundle, "rootfs/blocked"), nil)
-				options.workdir = "/blocked/sub"
+				options.Workdir = "/blocked/sub"
 			case "file cwd":
-				options.workdir = "/bin/echo"
+				options.Workdir = "/bin/echo"
 			case "config directory":
 				require.NoError(t, os.Mkdir(filepath.Join(bundle, "config.json"), 0700))
 			case "duplicate mounts":
-				options.mounts = []string{"src=" + t.TempDir() + ",dst=/app", "src=" + t.TempDir() + ",dst=/app"}
+				options.Mounts = []string{"src=" + t.TempDir() + ",dst=/app", "src=" + t.TempDir() + ",dst=/app"}
 			case "duplicate volume":
 				source := t.TempDir()
-				options.volumes = []string{source + ":/app", source + ":/app"}
+				options.Volumes = []string{source + ":/app", source + ":/app"}
 			case "invalid volume":
-				options.volumes = []string{"named:/app"}
+				options.Volumes = []string{"named:/app"}
 			}
-			require.Error(t, writeSpec(bundle, image, options, nil))
+			require.Error(t, cmd.WriteSpec(bundle, image, options, nil))
 		})
 	}
 }
 
 func TestVolumeExistingFile(t *testing.T) {
+	t.Parallel()
+
 	source := filepath.Join(t.TempDir(), "hosts")
 	writeTestFile(t, source, []byte("fixture"))
-	mount, err := volumeMount(source + ":/etc/hosts:ro")
+	mount, err := cmd.VolumeMount(source + ":/etc/hosts:ro")
 	require.NoError(t, err)
 	require.Equal(t, source, mount.Source)
 	require.Contains(t, mount.Options, "ro")
@@ -280,42 +308,44 @@ func TestVolumeExistingFile(t *testing.T) {
 }
 
 func TestVolumeValidation(t *testing.T) {
+	t.Parallel()
+
 	for _, value := range []string{"source", "named:/data", "/host:/data:bad", "/host:relative", "/host:/", "/host:/a/../b", "/host:/data:ro:extra"} {
-		_, err := volumeMount(value)
+		_, err := cmd.VolumeMount(value)
 		require.Error(t, err)
 	}
 	source := filepath.Join(t.TempDir(), "file")
 	writeTestFile(t, source, nil)
-	_, err := volumeMount(source + "/child:/data")
+	_, err := cmd.VolumeMount(source + "/child:/data")
 	require.Error(t, err)
 	dangling := filepath.Join(t.TempDir(), "dangling")
 	require.NoError(t, os.Symlink("missing", dangling))
-	_, err = volumeMount(dangling + ":/data")
+	_, err = cmd.VolumeMount(dangling + ":/data")
 	require.Error(t, err)
-	got, err := stringToMount("src=" + t.TempDir() + ",dst=/data,readonly=false")
+	got, err := cmd.StringToMount("src=" + t.TempDir() + ",dst=/data,readonly=false")
 	require.NoError(t, err)
 	require.Contains(t, got.Options, "rw")
-	_, err = stringToMount("\"bad")
+	_, err = cmd.StringToMount("\"bad")
 	require.Error(t, err)
 }
 
 func TestSpecExplicitNetworkFiles(t *testing.T) {
+	t.Parallel()
+
 	for _, flag := range []string{"mount", "volume"} {
 		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+
 			bundle, image := specFixture(t)
-			options := runOptions{}
+			options := cmd.RunOptions{}
 			sources := map[string]string{}
 			for _, target := range []string{"/etc/hosts", "/etc/resolv.conf"} {
 				source := filepath.Join(t.TempDir(), "file")
 				writeTestFile(t, source, []byte("custom"))
 				sources[target] = source
-				if flag == "mount" {
-					options.mounts = append(options.mounts, "src="+source+",dst="+target)
-				} else {
-					options.volumes = append(options.volumes, source+":"+target)
-				}
+				addTestMount(&options, flag, source, target)
 			}
-			require.NoError(t, writeSpec(bundle, image, options, nil))
+			require.NoError(t, cmd.WriteSpec(bundle, image, options, nil))
 			raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
 			require.NoError(t, err)
 			var got spec.Spec
@@ -335,9 +365,11 @@ func TestSpecExplicitNetworkFiles(t *testing.T) {
 }
 
 func TestEmptyEntrypointOverride(t *testing.T) {
+	t.Parallel()
+
 	bundle, image := specFixture(t)
 	image.Config.Entrypoint = []string{"original"}
-	require.NoError(t, writeSpec(bundle, image, runOptions{entrypointSet: true}, []string{"/bin/echo", ""}))
+	require.NoError(t, cmd.WriteSpec(bundle, image, cmd.RunOptions{EntrypointSet: true}, []string{"/bin/echo", ""}))
 	raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
 	require.NoError(t, err)
 	var got spec.Spec
@@ -346,6 +378,8 @@ func TestEmptyEntrypointOverride(t *testing.T) {
 }
 
 func TestSpecDefaultEnvironment(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, username, home, term string
 		terminal                   bool
@@ -359,10 +393,24 @@ func TestSpecDefaultEnvironment(t *testing.T) {
 		{name: "cli", terminal: true, imageEnv: []string{"HOME=/image", "TERM=image"}, cliEnv: []string{"HOME=", "TERM=cli"}, home: "", term: "cli"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			bundle, image := specFixture(t)
-			writeTestFile(t, filepath.Join(bundle, "rootfs/etc/passwd"), []byte("root:x:0:0::/root:/bin/sh\napp:x:42:43::/home/app:/bin/sh\n"))
+			writeTestFile(
+				t,
+				filepath.Join(bundle, "rootfs/etc/passwd"),
+				[]byte("root:x:0:0::/root:/bin/sh\napp:x:42:43::/home/app:/bin/sh\n"),
+			)
 			image.Config.Env = tc.imageEnv
-			require.NoError(t, writeSpec(bundle, image, runOptions{terminal: tc.terminal, user: tc.username, env: tc.cliEnv}, nil))
+			require.NoError(
+				t,
+				cmd.WriteSpec(
+					bundle,
+					image,
+					cmd.RunOptions{Terminal: tc.terminal, User: tc.username, Env: tc.cliEnv},
+					nil,
+				),
+			)
 			raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
 			require.NoError(t, err)
 			var got spec.Spec
@@ -380,16 +428,33 @@ func TestSpecDefaultEnvironment(t *testing.T) {
 }
 
 func TestSpecEnvironmentErrors(t *testing.T) {
+	t.Parallel()
+
 	bundle, image := specFixture(t)
-	require.Error(t, writeSpec(bundle, image, runOptions{env: []string{"=bad"}}, nil))
-	_, err := mergeEnv(nil, []string{filepath.Join(t.TempDir(), "missing")}, nil)
+	require.Error(t, cmd.WriteSpec(bundle, image, cmd.RunOptions{Env: []string{"=bad"}}, nil))
+	_, err := cmd.MergeEnv(nil, []string{filepath.Join(t.TempDir(), "missing")}, nil)
 	require.Error(t, err)
 }
 
 func TestRelativeMountFromDeletedWorkingDirectory(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	require.NoError(t, os.Remove(dir))
-	_, err := stringToMount("src=relative,dst=/data")
+	t.Parallel()
+	if os.Getenv("BMC_DELETED_CWD_HELPER") != "1" {
+		command := exec.CommandContext(t.Context(), "/bin/sh", "-c",
+			`cd "$1" && rmdir "$1" && exec "$2" -test.run=^TestRelativeMountFromDeletedWorkingDirectory$`,
+			"sh", t.TempDir(), os.Args[0])
+		command.Env = append(os.Environ(), "BMC_DELETED_CWD_HELPER=1")
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
+	_, err := cmd.StringToMount("src=relative,dst=/data")
 	require.Error(t, err)
+}
+
+func addTestMount(options *cmd.RunOptions, flag, source, target string) {
+	if flag == "mount" {
+		options.Mounts = append(options.Mounts, "src="+source+",dst="+target)
+	} else {
+		options.Volumes = append(options.Volumes, source+":"+target)
+	}
 }

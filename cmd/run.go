@@ -1,13 +1,15 @@
 package cmd
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 
-	"github.com/exfly/bmc"
 	"github.com/samber/oops"
 	"github.com/spf13/cobra"
+
+	"github.com/exfly/bmc"
 )
 
 type runOptions struct {
@@ -33,55 +35,7 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 		SilenceUsage: true,
 		Args:         cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			platform := deps.platform
-			if platform == "" {
-				platform = runtime.GOOS
-			}
-			if platform != "linux" {
-				return oops.Errorf("bmc run requires Linux")
-			}
-			if options.network != "host" {
-				return oops.Errorf("unsupported network mode %q: only host is supported (default)", options.network)
-			}
-			if options.terminal && options.interactive && !stdinIsTerminal() {
-				return oops.Errorf("--tty requires a terminal on stdin")
-			}
-			options.entrypointSet = cmd.Flags().Changed("entrypoint")
-			lock, err := lockDataRoot(dataRoot)
-			if err != nil {
-				return err
-			}
-			defer lock.Close()
-			bundle, lease, err := newContainer(dataRoot)
-			if err != nil {
-				return oops.Errorf("create private bundle: %w", err)
-			}
-			defer lease.Close()
-			prepared := false
-			defer func() {
-				if !prepared {
-					_ = os.RemoveAll(bundle)
-				}
-			}()
-			image, err := loadImage(cmd.Context(), args[0], bundle)
-			if err != nil {
-				return err
-			}
-			if err = writeSpec(bundle, image, options, args[1:]); err != nil {
-				return err
-			}
-			bin, err := trustedRuntime(deps, bundle)
-			if err != nil {
-				return err
-			}
-			if err = writeMetadata(bundle, containerMetadata{Version: 1, ID: filepath.Base(bundle), Status: "running"}); err != nil {
-				return err
-			}
-			prepared = true
-			_ = lock.Close()
-			runErr := runRuntime(cmd.Context(), bundle, bin, options.interactive, options.terminal, cmd.OutOrStdout(), cmd.ErrOrStderr(), cmd.InOrStdin(), lease)
-			_ = lease.Close()
-			return finishContainer(dataRoot, bundle, bin, autoRemove, runErr)
+			return executeRun(cmd, args, deps, options, dataRoot, autoRemove)
 		},
 	}
 	flags := command.Flags()
@@ -99,30 +53,107 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 	flags.BoolVarP(&options.interactive, "interactive", "i", false, "Keep stdin open")
 	flags.BoolVarP(&options.terminal, "tty", "t", false, "Allocate a terminal")
 	flags.BoolVar(&options.readonly, "read-only", false, "Mount root filesystem read-only")
-	command.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return oops.Errorf("%w; use bmc run [OPTIONS] IMAGE.tar [COMMAND] [ARG...]; legacy --from/-f, --to, --cmd, --build-rootfs and --terminal were removed; -t now means --tty", err)
+	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return oops.Errorf(
+			"%w; use bmc run [OPTIONS] IMAGE.tar [COMMAND] [ARG...]; legacy --from/-f, --to, --cmd, --build-rootfs and --terminal were removed; -t now means --tty",
+			err,
+		)
 	})
 	return command
 }
 
 func extractRuntime(bundle string) (string, error) {
-	raw, err := bmc.BinDataFs.ReadFile("bin/runc")
+	return extractRuntimeData(bundle, bmc.BinDataFs)
+}
+
+func extractRuntimeData(bundle string, data fs.ReadFileFS) (string, error) {
+	raw, err := data.ReadFile("bin/runc")
 	if err != nil {
 		return "", oops.Errorf("read embedded runtime: %w", err)
 	}
 	filename := filepath.Join(bundle, "runc")
+	// #nosec G306 -- 嵌入 runc 需要执行权限，仅允许当前用户读写和执行。
 	err = os.WriteFile(filename, raw, 0700)
 	return filename, err
 }
-
-var runCmd = newRunCommand(runDependencies{})
-
-func init() { rootCmd.AddCommand(runCmd) }
 
 func CopyFile(dest, src string) error {
 	raw, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
+	// #nosec G306 G703 -- 调用者负责选择可信路径；保留 CopyFile 的 0644 权限，不应用于保存私密数据。
 	return os.WriteFile(dest, raw, 0644)
+}
+
+func executeRun(
+	cmd *cobra.Command,
+	args []string,
+	deps runDependencies,
+	options runOptions,
+	dataRoot string,
+	autoRemove bool,
+) error {
+	platform := deps.platform
+	if platform == "" {
+		platform = runtime.GOOS
+	}
+	if platform != "linux" {
+		return oops.Errorf("bmc run requires Linux")
+	}
+	if options.network != "host" {
+		return oops.Errorf("unsupported network mode %q: only host is supported (default)", options.network)
+	}
+	if options.terminal && options.interactive && !stdinIsTerminal() {
+		return oops.Errorf("--tty requires a terminal on stdin")
+	}
+	options.entrypointSet = cmd.Flags().Changed("entrypoint")
+	lock, err := lockDataRoot(dataRoot)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	bundle, lease, err := newContainer(dataRoot)
+	if err != nil {
+		return oops.Errorf("create private bundle: %w", err)
+	}
+	defer lease.Close()
+	prepared := false
+	defer func() {
+		if !prepared {
+			_ = os.RemoveAll(bundle)
+		}
+	}()
+	image, err := loadImage(cmd.Context(), args[0], bundle)
+	if err != nil {
+		return err
+	}
+	if err = writeSpec(bundle, image, options, args[1:]); err != nil {
+		return err
+	}
+	bin, err := trustedRuntime(deps, bundle)
+	if err != nil {
+		return err
+	}
+	if err = writeMetadata(
+		bundle,
+		containerMetadata{Version: 1, ID: filepath.Base(bundle), Status: statusRunning},
+	); err != nil {
+		return err
+	}
+	prepared = true
+	_ = lock.Close()
+	runErr := runRuntime(
+		cmd.Context(),
+		bundle,
+		bin,
+		options.interactive,
+		options.terminal,
+		cmd.OutOrStdout(),
+		cmd.ErrOrStderr(),
+		cmd.InOrStdin(),
+		lease,
+	)
+	_ = lease.Close()
+	return finishContainer(dataRoot, bundle, bin, autoRemove, runErr)
 }

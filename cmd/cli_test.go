@@ -1,4 +1,4 @@
-package cmd
+package cmd_test
 
 import (
 	"context"
@@ -9,12 +9,16 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/exfly/bmc/cmd"
+
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRunStopsFlagsAtImage(t *testing.T) {
-	command := newTestRunCommand(t, runDependencies{})
+	t.Parallel()
+
+	command := newTestRunCommand(t, cmd.RunDependencies{})
 	require.NoError(t, command.ParseFlags([]string{"image.tar", "--cmd", "child", "", "--help"}))
 	require.Equal(t, []string{"image.tar", "--cmd", "child", "", "--help"}, command.Flags().Args())
 }
@@ -23,14 +27,14 @@ func testRun(t *testing.T, archive string, args ...string) (spec.Spec, error) {
 	t.Helper()
 	var result spec.Spec
 	bin := successfulRuntime(t)
-	deps := runDependencies{platform: "linux", runtime: func(bundle string) (string, error) {
+	deps := cmd.RunDependencies{Platform: "linux", Runtime: func(bundle string) (string, error) {
 		info, err := os.Stat(bundle)
 		require.NoError(t, err)
 		require.Equal(t, os.FileMode(0700), info.Mode().Perm())
 		raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(raw, &result))
-		t.Cleanup(func() { _, err := os.Stat(bundle); require.True(t, os.IsNotExist(err)) })
+		t.Cleanup(func() { _, errInner := os.Stat(bundle); require.True(t, os.IsNotExist(errInner)) })
 		return bin, nil
 	}}
 	command := newTestRunCommand(t, deps)
@@ -43,7 +47,12 @@ func testRun(t *testing.T, archive string, args ...string) (spec.Spec, error) {
 func resultAfterExecute(err error, result *spec.Spec) (spec.Spec, error) { return *result, err }
 
 func TestRunImageDefaultsAndOverrides(t *testing.T) {
-	archive := dockerArchive(t, `{"Entrypoint":["/bin/echo","prefix"],"Cmd":["default"],"Env":["VALUE=image","KEEP=yes"],"WorkingDir":"/app","User":"123:456"}`)
+	t.Parallel()
+
+	archive := dockerArchive(
+		t,
+		`{"Entrypoint":["/bin/echo","prefix"],"Cmd":["default"],"Env":["VALUE=image","KEEP=yes"],"WorkingDir":"/app","User":"123:456"}`,
+	)
 	got, err := testRun(t, archive, "--network=host")
 	require.NoError(t, err)
 	require.Equal(t, []string{"/bin/echo", "prefix", "default"}, got.Process.Args[1:])
@@ -54,7 +63,18 @@ func TestRunImageDefaultsAndOverrides(t *testing.T) {
 	require.False(t, got.Process.Terminal)
 	envFile := filepath.Join(t.TempDir(), "env")
 	writeTestFile(t, envFile, []byte("# comment\nVALUE=file\nEMPTY=\n"))
-	got, err = testRun(t, archive, "--network=host", "--entrypoint=/bin/echo", "--workdir=/tmp", "--user=7:8", "--env-file", envFile, "--env=VALUE=cli", "--read-only")
+	got, err = testRun(
+		t,
+		archive,
+		"--network=host",
+		"--entrypoint=/bin/echo",
+		"--workdir=/tmp",
+		"--user=7:8",
+		"--env-file",
+		envFile,
+		"--env=VALUE=cli",
+		"--read-only",
+	)
 	require.NoError(t, err)
 	require.Equal(t, []string{"/bin/echo"}, got.Process.Args[1:])
 	require.Contains(t, got.Process.Env, "VALUE=cli")
@@ -65,24 +85,31 @@ func TestRunImageDefaultsAndOverrides(t *testing.T) {
 }
 
 func TestRunCommandKeepsArgv(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Entrypoint":["/bin/echo"],"Cmd":["default"]}`)
 	var got spec.Spec
 	bin := successfulRuntime(t)
-	command := newTestRunCommand(t, runDependencies{platform: "linux", runtime: func(bundle string) (string, error) {
-		raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
-		require.NoError(t, err)
-		require.NoError(t, json.Unmarshal(raw, &got))
-		return bin, nil
-	}})
+	command := newTestRunCommand(
+		t,
+		cmd.RunDependencies{Platform: "linux", Runtime: func(bundle string) (string, error) {
+			raw, err := os.ReadFile(filepath.Join(bundle, "config.json"))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &got))
+			return bin, nil
+		}},
+	)
 	command.SetArgs([]string{"--network=host", archive, "a b", "", "--env=child", "--help"})
 	require.NoError(t, command.Execute())
 	require.Equal(t, []string{"/bin/echo", "a b", "", "--env=child", "--help"}, got.Process.Args[1:])
-	second := newTestRunCommand(t, runDependencies{})
+	second := newTestRunCommand(t, cmd.RunDependencies{})
 	require.False(t, second.Flags().Changed("network"))
 	require.False(t, second.Flags().Changed("env"))
 }
 
 func TestRunHostNetwork(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Cmd":["/bin/echo"]}`)
 	for _, args := range [][]string{nil, {"--network=host"}} {
 		name := "default"
@@ -90,6 +117,8 @@ func TestRunHostNetwork(t *testing.T) {
 			name = args[0]
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			got, err := testRun(t, archive, args...)
 			require.NoError(t, err)
 			require.NotNil(t, got.Linux)
@@ -101,9 +130,13 @@ func TestRunHostNetwork(t *testing.T) {
 }
 
 func TestRunRejectsUnsupportedNetwork(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Cmd":["/bin/echo"]}`)
 	for _, mode := range []string{"", "bridge", "none", "container:other", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := testRun(t, archive, "--network="+mode)
 			require.EqualError(t, err, `unsupported network mode "`+mode+`": only host is supported (default)`)
 		})
@@ -111,39 +144,52 @@ func TestRunRejectsUnsupportedNetwork(t *testing.T) {
 }
 
 func TestRunNetworkHelp(t *testing.T) {
-	flag := newTestRunCommand(t, runDependencies{}).Flags().Lookup("network")
+	t.Parallel()
+
+	flag := newTestRunCommand(t, cmd.RunDependencies{}).Flags().Lookup("network")
 	require.Equal(t, "host", flag.DefValue)
 	require.Equal(t, "Network mode (host only; no network isolation)", flag.Usage)
 }
 
 func TestRunRejectsUnsupported(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Cmd":["/bin/echo"]}`)
 	for _, args := range [][]string{{"--from=old"}, {"--cmd=sh"}, {"--build-rootfs"}, {"--to=/tmp"}, {"--terminal"}, {"--workdir=relative"}, {"--env==bad"}, {"--env-file=/not/a/file"}, {"--mount=type=tmpfs,target=/app"}, {"--volume=named:/app"}} {
 		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+
 			args = append([]string{"--network=host"}, args...)
 			_, err := testRun(t, archive, args...)
 			require.Error(t, err)
 		})
 	}
-	command := newTestRunCommand(t, runDependencies{platform: runtime.GOOS})
+	command := newTestRunCommand(t, cmd.RunDependencies{Platform: runtime.GOOS})
 	command.SetArgs([]string{"--network=host"})
 	require.Error(t, command.Execute())
-	_, err := testRunPlatform(t, archive, "darwin")
+	err := testRunPlatform(t, archive, "darwin")
 	require.EqualError(t, err, "bmc run requires Linux")
 }
 
-func testRunPlatform(t *testing.T, archive, platform string) (spec.Spec, error) {
-	command := newTestRunCommand(t, runDependencies{platform: platform})
+func testRunPlatform(t *testing.T, archive, platform string) error {
+	t.Helper()
+	command := newTestRunCommand(t, cmd.RunDependencies{Platform: platform})
 	command.SetArgs([]string{"--network=host", archive})
-	return spec.Spec{}, command.Execute()
+	return command.Execute()
 }
 
 func TestRunMounts(t *testing.T) {
+	t.Parallel()
+
 	archive := dockerArchive(t, `{"Cmd":["/bin/echo"]}`)
 	source := t.TempDir()
 	got, err := testRun(t, archive, "--network=host", "--mount=type=bind,src="+source+",dst=/data,readonly")
 	require.NoError(t, err)
-	require.Contains(t, got.Mounts, spec.Mount{Type: "bind", Source: source, Destination: "/data", Options: []string{"rbind", "ro"}})
+	require.Contains(
+		t,
+		got.Mounts,
+		spec.Mount{Type: "bind", Source: source, Destination: "/data", Options: []string{"rbind", "ro"}},
+	)
 	missing := filepath.Join(t.TempDir(), "new")
 	_, err = testRun(t, archive, "--network=host", "--mount=type=bind,src="+missing+",dst=/data")
 	require.Error(t, err)
@@ -157,6 +203,8 @@ func TestRunMounts(t *testing.T) {
 }
 
 func TestRunDefersCommandResolutionToContainer(t *testing.T) {
+	t.Parallel()
+
 	for _, executable := range []string{"/missing", "/app/value"} {
 		archive := dockerArchive(t, `{"Cmd":["`+executable+`"]}`)
 		got, err := testRun(t, archive, "--network=host")
@@ -166,6 +214,10 @@ func TestRunDefersCommandResolutionToContainer(t *testing.T) {
 		require.Contains(t, filepath.Base(got.Process.Args[0]), ".bmc-exec-")
 		self, err := os.Executable()
 		require.NoError(t, err)
-		require.Contains(t, got.Mounts, spec.Mount{Type: "bind", Source: self, Destination: got.Process.Args[0], Options: []string{"bind", "ro"}})
+		require.Contains(
+			t,
+			got.Mounts,
+			spec.Mount{Type: "bind", Source: self, Destination: got.Process.Args[0], Options: []string{"bind", "ro"}},
+		)
 	}
 }

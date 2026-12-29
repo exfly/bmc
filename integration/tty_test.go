@@ -9,23 +9,30 @@ import (
 )
 
 func TestTTY(t *testing.T) {
-	s := newSuite(t)
+	t.Parallel()
+
 	t.Run("interactive_requires_host_terminal", func(t *testing.T) {
-		s := newSuite(t)
-		s.run(t, []string{"-it"}, "payload\n", "/bin/cat").checkCode(t, 125)
+		t.Parallel()
+
+		sInner := newSuite(t)
+		sInner.run(t, []string{"-it"}, "payload\n", "/bin/cat").checkCode(t, 125)
 	})
 	t.Run("no_tty_without_flag", func(t *testing.T) {
-		s := newSuite(t)
-		s.run(t, nil, "", "/bin/sh", "-c", "! test -t 0 && ! test -t 1").checkCode(t, 0)
+		t.Parallel()
+
+		sInner := newSuite(t)
+		sInner.run(t, nil, "", "/bin/sh", "-c", "! test -t 0 && ! test -t 1").checkCode(t, 0)
 	})
 	t.Run("interactive_pty_input", func(t *testing.T) {
-		s := newSuite(t)
+		t.Parallel()
+
+		sInner := newSuite(t)
 		master, slave, _ := openTerminal(t)
-		p := s.start(t, []string{"-it"}, slave, "/bin/sh", "-c", "echo ready; read value; echo input:$value")
+		p := sInner.start(t, []string{"-it"}, slave, "/bin/sh", "-c", "echo ready; read value; echo input:$value")
 		p.readTerminal(t, master)
 		p.await(t, "ready")
 		{
-			_, err := master.Write([]byte("payload\n"))
+			_, err := master.WriteString("payload\n")
 			require.NoError(t, err)
 		}
 		r := p.wait(t)
@@ -33,7 +40,18 @@ func TestTTY(t *testing.T) {
 		require.Contains(t, r.stdout, "input:payload", "output = %q", r.stdout)
 	})
 	t.Run("tty_without_interactive_or_host_terminal", func(t *testing.T) {
-		r := s.run(t, []string{"-t"}, "unused\n", "/bin/sh", "-c", `test -t 0 && test -t 1 && test "$TERM" = xterm && echo tty-only`)
+		t.Parallel()
+
+		s := newSuite(t)
+
+		r := s.run(
+			t,
+			[]string{"-t"},
+			"unused\n",
+			"/bin/sh",
+			"-c",
+			`test -t 0 && test -t 1 && test "$TERM" = xterm && echo tty-only`,
+		)
 		r.checkCode(t, 0)
 		require.Contains(t, r.stdout, "tty-only", "output = %q", r.stdout)
 	})
