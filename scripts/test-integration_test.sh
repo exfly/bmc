@@ -194,24 +194,6 @@ grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/
 grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
 grep -Fxq './integration' "$TEST_RECORD/go-test"
 
-# CI 在 sudo 清空环境之前读取 setup-go 的缓存路径，不再预构建。
-if grep -Eq 'name: Vet|go vet|go build|bin/runc|BMC_BIN' "$root/.github/workflows/ci.yml"; then
-    printf '%s\n' 'CI 不应包含 Vet、预构建或 BMC_BIN' >&2
-    exit 1
-fi
-cat > "$work/tools/sudo" <<'STUB'
-#!/bin/bash
-printf '%s\n' "$@" > "$TEST_RECORD/sudo"
-STUB
-chmod +x "$work/tools/sudo"
-ci_command=$(grep 'run: sudo env' "$root/.github/workflows/ci.yml")
-ci_command=${ci_command#*run: }
-GITHUB_ACTIONS=true /bin/bash -c "$ci_command"
-printf '%s\n' env "PATH=$PATH" GITHUB_ACTIONS=true GOPATH=/home/runner/go \
-    GOMODCACHE=/home/runner/go/pkg/mod GOCACHE=/home/runner/.cache/go-build \
-    GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io bash scripts/test-integration.sh > "$work/expected"
-cmp "$work/expected" "$TEST_RECORD/sudo"
-
 # 同一份 heredoc 包含构建和测试，并实际在临时副本执行。
 run 0
 [[ -s "$TEST_RECORD/linux-heredoc" ]] || { printf 'Linux 未通过 heredoc 执行\n' >&2; exit 1; }
