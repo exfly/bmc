@@ -94,7 +94,7 @@ if [[ -n "${BMC_BIN:-}" ]]; then
 fi
 
 GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX-https://gh-proxy.org/}
-executor=(bash -s -- "$root" "$IMAGE_TAR" "${BMC_BIN:-}" "$work" "$GITHUB_RELEASE_PROXY_PREFIX" "$distro_images")
+executor=(bash -s -- "$root" "$IMAGE_TAR" "${BMC_BIN:-}" "$work" "$GITHUB_RELEASE_PROXY_PREFIX" "$distro_images" "$os")
 if [[ "$os" == Darwin ]]; then
     container="bmc-integration-${work##*/}"
     executor=(docker run --rm -i --name "$container" --privileged --user 0:0
@@ -103,8 +103,10 @@ if [[ "$os" == Darwin ]]; then
     if [[ -n "$distro_images" ]]; then
         executor+=(--mount "type=bind,src=$distro_images,dst=/images,readonly")
     fi
+    go_version=$(awk '$1 == "go" { print $2 }' "$root/go.mod")
+    [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'go.mod 的 Go 版本必须是完整版本号'
     executor+=(-v bmc-go-cache:/tmp/gocache
-        golang:1.25 bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}")
+        "golang:$go_version" bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}" "$os")
 fi
 printf '%s\n' '[integration] 在 Linux root 环境编译并运行集成测试'
 # BMC/runc 会创建独立会话，Linux 中断时需等原测试完成清理。
@@ -134,17 +136,9 @@ if [[ -z "$BMC_BIN" ]]; then
         command -v "$tool" >/dev/null 2>&1 || { printf '[integration] 缺少依赖：%s\n' "$tool" >&2; exit 1; }
     done
     arch=$(go env GOARCH)
-    case "$arch" in
-        amd64) checksum=6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8 ;;
-        arm64) checksum=ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5 ;;
-        *) printf '[integration] 不支持的 runc 架构：%s\n' "$arch" >&2; exit 1 ;;
-    esac
-    printf '%s\n' '[integration] 准备并检查真实 runc v1.6.1'
     rm -rf bin
-    mkdir bin
-    curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output bin/runc \
-        "${GITHUB_RELEASE_PROXY_PREFIX}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch"
-    printf '%s  bin/runc\n' "$checksum" | sha256sum -c -
+    export GITHUB_RELEASE_PROXY_PREFIX
+    bash scripts/download-runc.sh "$arch"
     BMC_BIN="$4/bmc"
     go build -o "$BMC_BIN" cmd/bmc/main.go
 fi

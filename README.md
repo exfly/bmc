@@ -59,14 +59,14 @@ This is an initial compatibility subset. A fixed-version, exhaustive Docker comp
 Go 1.25 or newer is required. Docker Buildx builds Linux amd64 and arm64 binaries:
 
 ```sh
-docker buildx bake
+bash scripts/build.sh
 make build-amd64
 bash scripts/test.sh
 bash scripts/test_test.sh
 bash scripts/run_test.sh
 ```
 
-The full-repository statement coverage gate remains 98%. When `bin/runc` is absent, unit tests use an overlay stub only for embedding/compilation; that is not a real container test. Production builds embed runc v1.6.1 and verify pinned SHA-256 digests from the official release assets. Updating runc requires updating the pinned checksums too.
+The full-repository statement coverage gate remains 98%. When `bin/runc` is absent, unit tests use an overlay stub only for embedding/compilation; that is not a real container test. Production builds embed the runc version declared in `tools/runc/go.mod`, a separate tool module updated by Dependabot. `scripts/download-runc.sh` reads the digest from that version's official release API, validates the release tag and architecture-specific asset, and verifies SHA-256 before use. No hardcoded checksum update is needed.
 
 For real runtime scenarios (including retention, `--rm`, `ps`/`stop`/`rm`, and separate `-t` and `-it` checks), use a disposable rootful Linux VM. Each integration run uses an isolated data root. Ordinary `go test` does not run containers. Explicit integration runs skip without root and fail if `BMC_BIN` (an absolute path) or `IMAGE_TAR` is missing:
 
@@ -79,7 +79,7 @@ sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
 
 A real, checksum-verified `bin/runc` must be present before building. Build BMC with `CGO_ENABLED=0` so its container launcher does not depend on image-provided shared libraries. CI runs unit coverage, script checks, vet, build, and Linux integration without mounting a Docker socket into the tested runtime. Native Linux amd64 CI and the full Docker comparison are not yet verified locally.
 
-Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 docker buildx bake`. Make uses the branch and commit by default; override with `make bake VERSION=v1.0.0`.
+Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 bash scripts/build.sh`. Make uses the branch and commit by default; override with `make bake VERSION=v1.0.0`.
 
 ## License
 

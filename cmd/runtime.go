@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,8 +11,9 @@ import (
 	"syscall"
 
 	"github.com/creack/pty"
-	"github.com/samber/oops"
 	"golang.org/x/term"
+
+	"github.com/exfly/bmc/pkg/errors"
 )
 
 const (
@@ -48,7 +48,7 @@ func runRuntime(
 	lease ...*os.File,
 ) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	state := filepath.Join(bundle, "state")
 	id := filepath.Base(bundle)
@@ -67,7 +67,7 @@ func runRuntime(
 	}
 	inputConsole, hostConsole, cleanup, err := configureRuntimeConsole(command, interactive, terminal)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	defer cleanup()
 	signals := make(chan os.Signal, runtimeSignalBuffer)
@@ -83,7 +83,7 @@ func runRuntime(
 	)
 	defer signal.Stop(signals)
 	if errInner := command.Start(); errInner != nil {
-		return oops.Errorf("start trusted runtime: %w", errInner)
+		return errors.Wrap(errors.Errorf("start trusted runtime: %w", errInner))
 	}
 	done := make(chan struct{})
 	forwarded := make(chan struct{})
@@ -105,7 +105,7 @@ func runRuntime(
 	close(done)
 	<-forwarded
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return errors.Wrap(ctx.Err())
 	}
 	return runtimeExitResult(err, bundle)
 }
@@ -118,19 +118,19 @@ func runtimeExitResult(err error, bundle string) error {
 	if errors.As(err, &status) {
 		root, openErr := os.OpenRoot(bundle)
 		if openErr != nil {
-			return oops.Errorf("container failed to start: %w", err)
+			return errors.Wrap(errors.Errorf("container failed to start: %w", err))
 		}
 		defer root.Close()
 		if _, statErr := root.Stat("init.pid"); statErr != nil {
-			return oops.Errorf("container failed to start: %w", err)
+			return errors.Wrap(errors.Errorf("container failed to start: %w", err))
 		}
 		code := status.ExitCode()
 		if wait, ok := status.Sys().(syscall.WaitStatus); ok && wait.Signaled() {
 			code = signalExitOffset + int(wait.Signal())
 		}
-		return &exitStatusError{code: code}
+		return errors.Wrap(&exitStatusError{code: code})
 	}
-	return oops.Errorf("wait for runtime: %w", err)
+	return errors.Wrap(errors.Errorf("wait for runtime: %w", err))
 }
 
 func configureRuntimeConsole(command *exec.Cmd, interactive, terminal bool) (*os.File, *os.File, func(), error) {
@@ -142,7 +142,7 @@ func configureRuntimeConsole(command *exec.Cmd, interactive, terminal bool) (*os
 		var err error
 		inputConsole, file, err = pty.Open()
 		if err != nil {
-			return nil, nil, nil, oops.Errorf("allocate terminal: %w", err)
+			return nil, nil, nil, errors.Wrap(errors.Errorf("allocate terminal: %w", err))
 		}
 		cleanup = func() { _ = inputConsole.Close(); _ = file.Close() }
 		command.Stdin = file
@@ -158,11 +158,11 @@ func configureRuntimeConsole(command *exec.Cmd, interactive, terminal bool) (*os
 	if terminal && interactive {
 		saved, err := term.GetState(int(os.Stdin.Fd()))
 		if err != nil {
-			return nil, nil, nil, oops.Errorf("read terminal state: %w", err)
+			return nil, nil, nil, errors.Wrap(errors.Errorf("read terminal state: %w", err))
 		}
 		cleanup = func() {
 			if restoreErr := term.Restore(int(os.Stdin.Fd()), saved); restoreErr != nil {
-				fmt.Fprintf(command.Stderr, "restore terminal: %v\n", restoreErr)
+				printError(command.Stderr, errors.Wrap(fmt.Errorf("restore terminal: %w", restoreErr)))
 			}
 		}
 		command.Stdin = os.Stdin

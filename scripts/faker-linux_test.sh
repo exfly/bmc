@@ -9,6 +9,13 @@ repo="$work/repo with spaces"
 mkdir -p "$repo/scripts" "$work/tools" "$work/elsewhere" "$work/record"
 [[ -x "$root/scripts/faker-linux.sh" ]] || { printf '启动脚本不存在或不可执行\n' >&2; exit 1; }
 cp "$root/scripts/faker-linux.sh" "$repo/scripts/"
+printf 'module fixture\n\ngo 1.25.0\n' > "$repo/go.mod"
+cp "$root/scripts/download-runc.sh" "$repo/scripts/"
+cp -R "$root/scripts/runc-metadata" "$repo/scripts/"
+(cd "$root" && go build -o "$work/runc-metadata" ./scripts/runc-metadata)
+export TEST_METADATA="$work/runc-metadata"
+mkdir -p "$repo/tools/runc"
+printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 export TEST_RECORD="$work/record" PATH="$work/tools:$PATH"
 unset GITHUB_RELEASE_PROXY_PREFIX
 cat > "$work/tools/docker" <<'STUB'
@@ -17,7 +24,7 @@ set -euo pipefail
 printf '%s\0' "$@" > "$TEST_RECORD/docker"
 [[ "${TEST_DOCKER_STATUS:-0}" == 0 ]] || exit "$TEST_DOCKER_STATUS"
 shift
-while [[ "$1" != golang:1.25 ]]; do
+while [[ "$1" != golang:1.25.0 ]]; do
     case "$1" in
         --mount) source=${2#type=bind,src=}; source=${source%,dst=/src}; shift 2 ;;
         -e) export "$2"; shift 2 ;;
@@ -38,6 +45,10 @@ printf 'shell\n' > "$TEST_RECORD/command"
 STUB
 cat > "$work/tools/go" <<'STUB'
 #!/bin/bash
+if [[ "$1" == run && "$2" == ./scripts/runc-metadata ]]; then
+    shift 2
+    exec "$TEST_METADATA" "$@"
+fi
 if [[ "$*" == 'env GOARCH' ]]; then
     printf '%s\n' "${TEST_ARCH:-amd64}"
 else
@@ -47,6 +58,12 @@ fi
 STUB
 cat > "$work/tools/curl" <<'STUB'
 #!/bin/bash
+url=${!#}
+if [[ "$url" == https://api.github.com/* || "$url" == "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/"* ]]; then
+    printf '%s\n' "$url" > "$TEST_RECORD/api-url"
+    printf '{"tag_name":"v1.6.1","assets":[{"name":"runc.amd64","digest":"sha256:6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8"},{"name":"runc.arm64","digest":"sha256:ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5"}]}'
+    exit
+fi
 printf '%s\n' "$@" > "$TEST_RECORD/curl"
 while [[ "$1" != --output ]]; do shift; done
 printf '%s' "${TEST_DOWNLOAD_CONTENT:-${TEST_ARCH:-amd64}}" > "$2"
@@ -73,7 +90,16 @@ cat > "$work/tools/probe" <<'STUB'
 printf '%s\0' "$@" > "$TEST_RECORD/command"
 exit "${TEST_COMMAND_STATUS:-0}"
 STUB
+cat > "$work/tools/apt-get" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" > "$TEST_RECORD/apt-get"
+exit 99
+STUB
 chmod +x "$work/tools/"*
+# 下载只使用镜像已有工具，不提供 jq 和包管理器。
+for tool in dirname awk mkdir mktemp rm chmod ln; do
+    ln -s "$(command -v "$tool")" "$work/tools/$tool"
+done
 cd "$work/elsewhere"
 expected=(run --rm -it --privileged --user 0:0
     --mount "type=bind,src=$repo,dst=/src" -w /src
@@ -87,7 +113,8 @@ run() {
     local expected_status=$1 status=0
     shift
     rm -f "$TEST_RECORD/command" "$TEST_RECORD/curl" "$TEST_RECORD/checksum"
-    "$repo/scripts/faker-linux.sh" "$@" > "$work/output" 2>&1 || status=$?
+    PATH="$work/tools" "$repo/scripts/faker-linux.sh" "$@" > "$work/output" 2>&1 || status=$?
+    [[ ! -e "$TEST_RECORD/apt-get" ]]
     if [[ "$status" != "$expected_status" ]]; then
         printf '退出码未保留：预期 %s，实际 %s\n' "$expected_status" "$status" >&2
         /bin/cat "$work/output" >&2
@@ -102,10 +129,11 @@ for arch in amd64 arm64; do
     curl_args=()
     while IFS= read -r arg; do curl_args+=("$arg"); done < "$TEST_RECORD/curl"
     [[ "${curl_args[*]:0:8}" == '--http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output' ]]
+    grep -Fxq "https://gh-proxy.org/https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1" "$TEST_RECORD/api-url"
     grep -Fxq "https://gh-proxy.org/https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$TEST_RECORD/curl"
     docker_args=()
     while IFS= read -r -d '' arg; do docker_args+=("$arg"); done < "$TEST_RECORD/docker"
-    prefix=("${expected[@]}" -e GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ golang:1.25)
+    prefix=("${expected[@]}" -e GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ golang:1.25.0)
     printf '%s\0' "${prefix[@]}" > "$work/expected"
     printf '%s\0' "${docker_args[@]:0:${#prefix[@]}}" > "$work/actual"
     cmp "$work/expected" "$work/actual"
@@ -118,6 +146,7 @@ done
 for prefix in '' https://mirror.example/; do
     rm -f "$repo/bin/runc"
     GITHUB_RELEASE_PROXY_PREFIX=$prefix run 0 probe '参数 带空格' ''
+    grep -Fxq "${prefix}https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1" "$TEST_RECORD/api-url"
     grep -Fxq "${prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" "$TEST_RECORD/curl"
     printf '%s\0' '参数 带空格' '' > "$work/expected"
     cmp "$work/expected" "$TEST_RECORD/command"

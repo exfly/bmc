@@ -59,14 +59,14 @@ run 的 stdout 只包含容器输出，不打印容器 ID。BMC 被强制结束�
 需要 Go 1.25 或更新版本。用 Docker Buildx 构建 Linux amd64 和 arm64：
 
 ```sh
-docker buildx bake
+bash scripts/build.sh
 make build-amd64
 bash scripts/test.sh
 bash scripts/test_test.sh
 bash scripts/run_test.sh
 ```
 
-全仓语句覆盖率门槛保持 98%。缺少 `bin/runc` 时，单测通过 overlay 提供的 stub 只用于嵌入和编译，不能算真实容器测试。生产构建嵌入 runc v1.6.1，使用官方 release asset 的固定 SHA-256 校验下载。更新 runc 版本时必须一起更新摘要。
+全仓语句覆盖率门槛保持 98%。缺少 `bin/runc` 时，单测通过 overlay 提供的 stub 只用于嵌入和编译，不能算真实容器测试。生产构建嵌入的 runc 版本由 `tools/runc/go.mod` 声明，该独立工具模块由 Dependabot 更新。`scripts/download-runc.sh` 从该版本的官方 release API 读取摘要，检查版本标签和对应架构的资产，并在使用前验证 SHA-256。无需手动更新硬编码摘要。
 
 真实运行场景（包括退出后保留、`--rm`、`ps`/`stop`/`rm`，以及分别检查的 `-t`、`-it`）请放在可丢弃的 rootful Linux VM 中运行。每次集成运行都使用隔离的数据目录。普通 `go test` 不会运行容器。显式集成测试在非 root 下跳过；缺少 `BMC_BIN`（必须是绝对路径）或 `IMAGE_TAR` 时失败：
 
@@ -79,7 +79,7 @@ sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
 
 构建前必须准备经过摘要校验的真实 `bin/runc`，并用 `CGO_ENABLED=0` 构建 BMC，避免容器内的启动器依赖镜像提供的共享库。CI 包含单测覆盖率、脚本检查、vet、构建和 Linux 集成测试，受测运行时不挂载 Docker socket。原生 Linux amd64 CI 和完整 Docker 对照尚未在本地验证。
 
-Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 docker buildx bake` 覆盖。Make 默认用分支名和提交号，可用 `make bake VERSION=v1.0.0` 覆盖。
+Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 bash scripts/build.sh` 覆盖。Make 默认用分支名和提交号，可用 `make bake VERSION=v1.0.0` 覆盖。
 
 ## 许可证
 

@@ -17,7 +17,8 @@ func TestRuntimeDownloadIsPinnedAndVerified(t *testing.T) {
 	raw, err := os.ReadFile("Dockerfile")
 	require.NoError(t, err)
 	text := string(raw)
-	for _, required := range []string{"golang:1.25-alpine", "RUNC_VERSION=v1.6.1", "6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8", "ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5", "sha256sum -c"} {
+	require.NotContains(t, strings.Fields(text), "jq", "下载 runc 不应额外安装 jq")
+	for _, required := range []string{"ARG GO_VERSION", "golang:${GO_VERSION}-alpine", "rm -rf bin", "bash scripts/download-runc.sh"} {
 		require.Contains(t, text, required, "Dockerfile missing %q", required)
 	}
 }
@@ -32,7 +33,7 @@ func TestBakeTargets(t *testing.T) {
 		t.Run("version="+version, func(t *testing.T) {
 			t.Parallel()
 
-			cmd := exec.Command("docker", "buildx", "bake", "--print")
+			cmd := exec.Command("bash", "scripts/build.sh", "--print")
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "VERSION=") {
 					cmd.Env = append(cmd.Env, entry)

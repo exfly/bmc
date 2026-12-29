@@ -72,7 +72,9 @@ if [[ "$(uname -s)" == Darwin ]]; then
         if declare -p "$variable" >/dev/null 2>&1; then executor+=(-e "$variable=${!variable}"); fi
     done
     printf '%s\n' '[test] 在 Linux Docker 环境运行测试'
-    executor+=(golang:1.25 bash -s --)
+    go_version=$(awk '$1 == "go" { print $2 }' "$root/go.mod")
+    [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'go.mod 的 Go 版本必须是完整版本号\n' >&2; exit 1; }
+    executor+=("golang:$go_version" bash -s --)
 fi
 
 "${executor[@]}" "$root" "$work" "$profile" "$outputdir" "$@" <<'BASH'

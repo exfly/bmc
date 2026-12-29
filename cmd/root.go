@@ -5,11 +5,15 @@ Copyright © 2022 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/exfly/bmc/pkg/errors"
 
 	"github.com/exfly/bmc"
 )
@@ -46,7 +50,17 @@ func Execute() {
 }
 
 func execute(command *cobra.Command) {
+	command.SilenceErrors = true
 	if err := command.Execute(); err != nil {
+		fmt.Fprint(command.ErrOrStderr(), "Error: ")
+		printError(command.ErrOrStderr(), errors.Wrap(err))
 		os.Exit(exitCode(err))
+	}
+}
+
+func printError(output io.Writer, err error) {
+	fmt.Fprintln(output, err)
+	if stack := errors.Stacktrace(err); stack != "" {
+		fmt.Fprintln(output, stack)
 	}
 }

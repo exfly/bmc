@@ -1,0 +1,41 @@
+name: Merge dependency updates
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      # 不检出 PR，不执行 PR 中的脚本；所有检查都来自 GitHub API。
+      - name: Merge verified Dependabot PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+          sha=$(jq -er '.head_sha' <<< "$run")
+          workflow=$(jq -er '.workflow_id' <<< "$run")
+          latest=$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?event=pull_request&head_sha=$sha&per_page=1")
+          [[ $(jq -r '.workflow_runs[0].id' <<< "$latest") == "$RUN_ID" ]] || exit 0
+          jobs=$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$(jq -r '.run_attempt' <<< "$run")/jobs?per_page=100")
+          jq -e '[.[].jobs[] | select(.name == "test" or .name == "build")] | length == 2 and all(.conclusion == "success")' <<< "$jobs" >/dev/null
+          prs=$(gh api "repos/$GH_REPO/commits/$sha/pulls")
+          while IFS= read -r number; do
+            pr=$(gh api "repos/$GH_REPO/pulls/$number")
+            jq -e --arg repo "$GH_REPO" --arg sha "$sha" '.state == "open" and .draft == false and .user.login == "dependabot[bot]" and .user.id == 49699333 and .base.ref == "main" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null || continue
+            files=$(gh api --paginate --slurp "repos/$GH_REPO/pulls/$number/files?per_page=100")
+            jq -e '[.[][] | .filename] | length > 0 and all(. == "go.mod" or . == "go.sum" or . == "tools/runc/go.mod" or . == "tools/runc/go.sum" or test("^\\.github/workflows/[^/]+\\.ya?ml$"))' <<< "$files" >/dev/null || continue
+            gh pr merge "$number" --squash --match-head-commit "$sha"
+          done < <(jq -r '.[].number' <<< "$prs")

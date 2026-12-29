@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/samber/oops"
+	"github.com/exfly/bmc/pkg/errors"
 
 	"github.com/exfly/bmc/pkg/debug"
 )
@@ -35,7 +35,7 @@ func execCmd(ctx context.Context, bin string, args ...string) (string, error) {
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		return "", oops.Wrap(err)
+		return "", errors.Wrap(err)
 	}
 
 	return buf.String(), nil
@@ -61,7 +61,7 @@ func execCmdInteract(ctx context.Context, dir string, bin string, args ...string
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		return oops.Wrap(err)
+		return errors.Wrap(err)
 	}
 
 	return nil
