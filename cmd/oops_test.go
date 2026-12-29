@@ -119,7 +119,7 @@ func TestOopsExitCodesAndConcurrentRemoval(t *testing.T) {
 			root, bundle, bin := stoppedFixture(t)
 			require.NoError(t, os.RemoveAll(bundle))
 			_, missing := cmd.ReadMetadata(root, filepath.Base(bundle))
-			require.True(t, os.IsNotExist(missing))
+			require.ErrorIs(t, missing, os.ErrNotExist)
 			require.ErrorIs(t, cmd.FinishContainer(root, bundle, bin, true, err), err)
 		})
 	}

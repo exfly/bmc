@@ -9,6 +9,8 @@ import (
 	"github.com/samber/oops"
 	"github.com/spf13/cobra"
 
+	"github.com/exfly/bmc/pkg/errors"
+
 	"github.com/exfly/bmc"
 )
 
@@ -74,16 +76,16 @@ func extractRuntimeData(bundle string, data fs.ReadFileFS) (string, error) {
 	filename := filepath.Join(bundle, "runc")
 	// #nosec G306 -- 嵌入 runc 需要执行权限，仅允许当前用户读写和执行。
 	err = os.WriteFile(filename, raw, 0700)
-	return filename, err
+	return filename, errors.Wrap(err)
 }
 
 func CopyFile(dest, src string) error {
 	raw, err := os.ReadFile(src)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	// #nosec G306 G703 -- 调用者负责选择可信路径；保留 CopyFile 的 0644 权限，不应用于保存私密数据。
-	return os.WriteFile(dest, raw, 0644)
+	return errors.Wrap(os.WriteFile(dest, raw, 0644))
 }
 
 func executeRun(

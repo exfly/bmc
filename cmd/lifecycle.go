@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +15,8 @@ import (
 
 	"github.com/samber/oops"
 	"github.com/spf13/cobra"
+
+	"github.com/exfly/bmc/pkg/errors"
 )
 
 const (
@@ -48,7 +49,7 @@ func validContainerID(id string) bool {
 func privateDirectory(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || info.Mode().Perm() != 0700 || !ok || int64(stat.Uid) != int64(os.Geteuid()) {
@@ -60,7 +61,7 @@ func privateDirectory(path string) error {
 func lockFile(path string, nonblock bool) (*os.File, error) {
 	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, privateFileMode)
 	if err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	file := os.NewFile(uintptr(fd), path)
 	mode := syscall.LOCK_EX
@@ -69,7 +70,7 @@ func lockFile(path string, nonblock bool) (*os.File, error) {
 	}
 	if err = syscall.Flock(fd, mode); err != nil {
 		_ = file.Close()
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	return file, nil
 }
@@ -79,7 +80,7 @@ func lockDataRoot(root string) (*os.File, error) {
 		return nil, oops.Errorf("--data-root must be absolute")
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	if err := privateDirectory(root); err != nil {
 		return nil, err
@@ -98,10 +99,10 @@ func readMetadata(root, id string) (containerMetadata, error) {
 	}
 	raw, err := os.ReadFile(filepath.Join(bundle, "metadata.json"))
 	if err != nil {
-		return metadata, err
+		return metadata, errors.Wrap(err)
 	}
 	if err = json.Unmarshal(raw, &metadata); err != nil {
-		return metadata, err
+		return metadata, errors.Wrap(err)
 	}
 	if metadata.Version != 1 || metadata.ID != id ||
 		(metadata.Status != statusRunning && metadata.Status != statusExited) {
@@ -113,11 +114,11 @@ func readMetadata(root, id string) (containerMetadata, error) {
 func writeMetadata(bundle string, metadata containerMetadata) error {
 	raw, err := json.Marshal(metadata)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	temp, err := os.CreateTemp(bundle, ".metadata-")
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	defer os.Remove(temp.Name())
 	_, err = temp.Write(raw)
@@ -126,12 +127,12 @@ func writeMetadata(bundle string, metadata containerMetadata) error {
 	}
 	closeErr := temp.Close()
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if closeErr != nil {
-		return closeErr
+		return errors.Wrap(closeErr)
 	}
-	return os.Rename(temp.Name(), filepath.Join(bundle, "metadata.json"))
+	return errors.Wrap(os.Rename(temp.Name(), filepath.Join(bundle, "metadata.json")))
 }
 
 func runnerActive(bundle string) (bool, error) {
@@ -142,7 +143,7 @@ func runnerActive(bundle string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return false, file.Close()
+	return false, errors.Wrap(file.Close())
 }
 
 func trustedRuntime(deps runDependencies, dir string) (string, error) {
@@ -215,7 +216,7 @@ func waitStopped(ctx context.Context, bin, bundle string, timeout time.Duration)
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return false, errors.Wrap(ctx.Err())
 		case <-time.After(runtimePollInterval):
 		}
 	}
@@ -282,7 +283,7 @@ func removeContainer(ctx context.Context, bin, bundle string) error {
 			return oops.Errorf("runtime did not confirm container deleted")
 		}
 	}
-	return os.RemoveAll(bundle)
+	return errors.Wrap(os.RemoveAll(bundle))
 }
 
 func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
@@ -312,7 +313,7 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 		defer lock.Close()
 		temp, err := os.MkdirTemp(root, ".runtime-")
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		defer os.RemoveAll(temp)
 		bin, err := trustedRuntime(deps, temp)
@@ -335,11 +336,11 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 func newContainer(root string) (string, *os.File, error) {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return "", nil, err
+		return "", nil, errors.Wrap(err)
 	}
 	bundle := filepath.Join(root, hex.EncodeToString(random[:]))
 	if err := os.Mkdir(bundle, 0700); err != nil {
-		return "", nil, err
+		return "", nil, errors.Wrap(err)
 	}
 	lease, err := lockFile(filepath.Join(bundle, ".lease"), false)
 	if err != nil {
@@ -355,7 +356,7 @@ func finishContainer(root, bundle, bin string, autoRemove bool, runErr error) er
 	}
 	defer lock.Close()
 	metadata, err := readMetadata(root, filepath.Base(bundle))
-	if os.IsNotExist(err) {
+	if errors.Is(err, os.ErrNotExist) {
 		return runErr
 	} // 并发 rm 已完成。
 	if err != nil {
@@ -397,7 +398,7 @@ func listContainers(cmd *cobra.Command, root, bin string, all, quiet bool) error
 	defer cancel()
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if !quiet {
 		fmt.Fprintln(cmd.OutOrStdout(), "CONTAINER ID\tSTATUS")
@@ -473,7 +474,7 @@ func waitContainerStarted(ctx context.Context, bin, bundle string) (bool, error)
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return false, errors.Wrap(ctx.Err())
 		case <-time.After(runtimePollInterval):
 		}
 	}

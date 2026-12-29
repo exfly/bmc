@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path"
@@ -15,6 +14,8 @@ import (
 	"github.com/containerd/containerd/archive"
 	"github.com/containerd/containerd/archive/compression"
 	"github.com/samber/oops"
+
+	"github.com/exfly/bmc/pkg/errors"
 )
 
 type Manifest struct {
@@ -53,7 +54,7 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 	defer file.Close()
 	origin := filepath.Join(bundle, "origin")
 	if err = os.Mkdir(origin, 0700); err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	if err = unpackImageArchive(ctx, file, origin); err != nil {
 		return nil, err
@@ -69,7 +70,7 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 	root := filepath.Join(bundle, "rootfs")
 	// #nosec G301 -- rootfs 位于私有 bundle 内，容器中的非 root 用户需要遍历根目录。
 	if err = os.Mkdir(root, 0755); err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	for _, name := range manifest.Layers {
 		if err = applyImageLayer(ctx, root, filepath.Join(origin, name)); err != nil {
@@ -85,7 +86,7 @@ func unpackImageArchive(ctx context.Context, source io.Reader, origin string) er
 	seen := map[string]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
@@ -111,22 +112,22 @@ func unpackImageArchive(ctx context.Context, source io.Reader, origin string) er
 func unpackImageEntry(reader io.Reader, header *tar.Header, destination string) error {
 	switch header.Typeflag {
 	case tar.TypeDir:
-		return os.MkdirAll(destination, 0700)
+		return errors.Wrap(os.MkdirAll(destination, 0700))
 	case tar.TypeReg, 0:
 		if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		// tar 已限定单个成员长度，显式按头部长度复制，避免无界解压复制。
 		_, err = io.CopyN(output, reader, header.Size)
 		closeErr := output.Close()
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
-		return closeErr
+		return errors.Wrap(closeErr)
 	default:
 		return oops.Errorf("unsupported outer archive entry type for %q", header.Name)
 	}

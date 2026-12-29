@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,8 @@ import (
 	"github.com/creack/pty"
 	"github.com/samber/oops"
 	"golang.org/x/term"
+
+	"github.com/exfly/bmc/pkg/errors"
 )
 
 const (
@@ -48,7 +49,7 @@ func runRuntime(
 	lease ...*os.File,
 ) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	state := filepath.Join(bundle, "state")
 	id := filepath.Base(bundle)
@@ -105,7 +106,7 @@ func runRuntime(
 	close(done)
 	<-forwarded
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return errors.Wrap(ctx.Err())
 	}
 	return runtimeExitResult(err, bundle)
 }

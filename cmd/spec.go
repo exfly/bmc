@@ -17,6 +17,8 @@ import (
 	"github.com/samber/oops"
 	"golang.org/x/term"
 
+	"github.com/exfly/bmc/pkg/errors"
+
 	"github.com/exfly/bmc"
 )
 
@@ -54,7 +56,7 @@ func stringToMount(value string) (spec.Mount, error) {
 	}
 	mount.Source, err = filepath.Abs(mount.Source)
 	if err != nil {
-		return mount, err
+		return mount, errors.Wrap(err)
 	}
 	if _, err = os.Stat(mount.Source); err != nil {
 		return mount, oops.Errorf("bind source must exist: %w", err)
@@ -81,10 +83,10 @@ func volumeMount(value string) (spec.Mount, error) {
 	if _, err := os.Stat(parts[0]); os.IsNotExist(err) {
 		// #nosec G301 -- 保留 bind 源目录的既有 0755 权限，供容器中的非 root 用户访问。
 		if mkdirErr := os.MkdirAll(parts[0], 0755); mkdirErr != nil {
-			return spec.Mount{}, mkdirErr
+			return spec.Mount{}, errors.Wrap(mkdirErr)
 		}
 	} else if err != nil {
-		return spec.Mount{}, err
+		return spec.Mount{}, errors.Wrap(err)
 	}
 	return spec.Mount{
 		Type:        bindMountType,
@@ -140,7 +142,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	root, err := os.OpenRoot(filepath.Join(bundle, "rootfs"))
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	defer root.Close()
 	cwd, err := containerPath(root, config.Process.Cwd)
@@ -179,28 +181,29 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	raw, err := json.Marshal(&config)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
-	return os.WriteFile(filepath.Join(bundle, "config.json"), raw, 0600)
+	return errors.Wrap(os.WriteFile(filepath.Join(bundle, "config.json"), raw, 0600))
 }
 
 // 先按容器根解析绝对链接，再由 [os.Root] 限制实际文件操作的边界。
 func containerPath(root *os.Root, name string) (string, error) {
 	resolved, err := fs.RootPath(root.Name(), name)
 	if err != nil {
-		return "", err
+		return "", errors.Wrap(err)
 	}
-	return filepath.Rel(root.Name(), resolved)
+	relative, err := filepath.Rel(root.Name(), resolved)
+	return relative, errors.Wrap(err)
 }
 
 func readSpecConfig(data iofs.ReadFileFS) (spec.Spec, error) {
 	var config spec.Spec
 	raw, err := data.ReadFile("config.json")
 	if err != nil {
-		return config, err
+		return config, errors.Wrap(err)
 	}
 	err = json.Unmarshal(raw, &config)
-	return config, err
+	return config, errors.Wrap(err)
 }
 
 func processArgs(image *ManifestConfig, options runOptions, command []string) ([]string, error) {
@@ -398,10 +401,10 @@ func readEnvFile(name string, set func(string) error) error {
 		return err
 	}
 	if scanErr != nil {
-		return scanErr
+		return errors.Wrap(scanErr)
 	}
 	if closeErr != nil {
-		return closeErr
+		return errors.Wrap(closeErr)
 	}
 	return nil
 }
