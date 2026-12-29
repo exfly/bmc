@@ -87,7 +87,8 @@ cat > "$work/tools/curl" <<'STUB'
 #!/bin/bash
 set -eu
 url=${!#}
-if [[ "$url" == https://api.github.com/* ]]; then
+if [[ "$url" == https://api.github.com/* || "$url" == "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/"* ]]; then
+    printf '%s\n' "$url" > "$TEST_RECORD/api-url"
     printf '{"tag_name":"v1.6.1","assets":[{"name":"runc.amd64","digest":"sha256:6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8"},{"name":"runc.arm64","digest":"sha256:ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5"}]}'
     exit
 fi
@@ -353,6 +354,7 @@ for TEST_OS in Linux Darwin; do
         BMC_BIN= run 0
         printf '%s\n' --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output bin/runc \
             "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" > "$work/expected"
+        grep -Fxq "${expected_prefix}https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1" "$TEST_RECORD/api-url"
         grep -Fxq "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" "$TEST_RECORD/curl"
         grep -Eq '^bin/\.runc\.' "$TEST_RECORD/curl"
         grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"

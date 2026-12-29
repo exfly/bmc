@@ -6,12 +6,13 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/repo/scripts" "$work/repo/tools/runc" "$work/bin"
 cp "$root/scripts/download-runc.sh" "$work/repo/scripts/"
 export PATH="$work/bin:$PATH" RECORD="$work/record"
+unset GITHUB_RELEASE_PROXY_PREFIX
 cat > "$work/bin/curl" <<'SH'
 #!/bin/bash
 set -eu
 url=${!#}
 printf '%s\n' "$url" >> "$RECORD.urls"
-if [[ "$url" == https://api.github.com/* ]]; then
+if [[ "$url" == https://api.github.com/* || "$url" == "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/"* ]]; then
     [[ "${API_FAIL:-0}" == 0 ]] || exit 22
     printf '{"tag_name":"%s","assets":[{"name":"runc.amd64","digest":"%s"},{"name":"runc.arm64","digest":"%s"}]}' "${API_TAG:-v1.6.1}" "${DIGEST:-sha256:$HASH}" "${DIGEST:-sha256:$HASH}"
 else
@@ -29,11 +30,22 @@ for arch in amd64 arm64; do
     rm -rf "$work/repo/bin"
     GITHUB_RELEASE_PROXY_PREFIX=https://mirror/ bash "$work/repo/scripts/download-runc.sh" "$arch"
     [[ "$(< "$work/repo/bin/runc")" == runtime && -x "$work/repo/bin/runc" ]]
-    grep -Fxq 'https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1' "$RECORD.urls"
+    grep -Fxq 'https://mirror/https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1' "$RECORD.urls"
     grep -Fxq "https://mirror/https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$RECORD.urls"
     rm -f "$RECORD.urls"
     bash "$work/repo/scripts/download-runc.sh" "$arch"
+    grep -Fxq 'https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1' "$RECORD.urls"
     ! grep -q releases/download "$RECORD.urls"
+    for prefix in unset ''; do
+        rm -f "$work/repo/bin/runc" "$RECORD.urls"
+        if [[ "$prefix" == unset ]]; then
+            bash "$work/repo/scripts/download-runc.sh" "$arch"
+        else
+            GITHUB_RELEASE_PROXY_PREFIX= bash "$work/repo/scripts/download-runc.sh" "$arch"
+        fi
+        grep -Fxq 'https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1' "$RECORD.urls"
+        grep -Fxq "https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$RECORD.urls"
+    done
 done
 # 工具模块升级后，摘要查询和二进制下载必须使用同一新版本。
 rm -f "$work/repo/bin/runc" "$RECORD.urls"

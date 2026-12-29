@@ -52,7 +52,8 @@ STUB
 cat > "$work/tools/curl" <<'STUB'
 #!/bin/bash
 url=${!#}
-if [[ "$url" == https://api.github.com/* ]]; then
+if [[ "$url" == https://api.github.com/* || "$url" == "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/"* ]]; then
+    printf '%s\n' "$url" > "$TEST_RECORD/api-url"
     printf '{"tag_name":"v1.6.1","assets":[{"name":"runc.amd64","digest":"sha256:6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8"},{"name":"runc.arm64","digest":"sha256:ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5"}]}'
     exit
 fi
@@ -111,6 +112,7 @@ for arch in amd64 arm64; do
     curl_args=()
     while IFS= read -r arg; do curl_args+=("$arg"); done < "$TEST_RECORD/curl"
     [[ "${curl_args[*]:0:8}" == '--http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output' ]]
+    grep -Fxq "https://gh-proxy.org/https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1" "$TEST_RECORD/api-url"
     grep -Fxq "https://gh-proxy.org/https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$TEST_RECORD/curl"
     docker_args=()
     while IFS= read -r -d '' arg; do docker_args+=("$arg"); done < "$TEST_RECORD/docker"
@@ -127,6 +129,7 @@ done
 for prefix in '' https://mirror.example/; do
     rm -f "$repo/bin/runc"
     GITHUB_RELEASE_PROXY_PREFIX=$prefix run 0 probe '参数 带空格' ''
+    grep -Fxq "${prefix}https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1" "$TEST_RECORD/api-url"
     grep -Fxq "${prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" "$TEST_RECORD/curl"
     printf '%s\0' '参数 带空格' '' > "$work/expected"
     cmp "$work/expected" "$TEST_RECORD/command"
