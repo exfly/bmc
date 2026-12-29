@@ -14,7 +14,6 @@ import (
 	"github.com/containerd/continuity/fs"
 	"github.com/moby/sys/user"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
-	"github.com/samber/oops"
 	"golang.org/x/term"
 
 	"github.com/exfly/bmc/pkg/errors"
@@ -33,33 +32,33 @@ func stringToMount(value string) (spec.Mount, error) {
 	mount := spec.Mount{Type: bindMountType, Options: []string{"rbind", "rw"}}
 	fields, err := csv.NewReader(strings.NewReader(value)).Read()
 	if err != nil {
-		return mount, oops.Errorf("invalid mount: %w", err)
+		return mount, errors.Wrap(errors.Errorf("invalid mount: %w", err))
 	}
 	seen := map[string]bool{}
 	for _, field := range fields {
 		key, val, hasValue := strings.Cut(field, "=")
 		key, err = setMountField(&mount, key, val, hasValue)
 		if err != nil {
-			return mount, err
+			return mount, errors.Wrap(err)
 		}
 		if seen[key] {
-			return mount, oops.Errorf("duplicate mount field %q", key)
+			return mount, errors.Wrap(errors.Errorf("duplicate mount field %q", key))
 		}
 		seen[key] = true
 		if key != readonlyMountField && (!hasValue || val == "") {
-			return mount, oops.Errorf("mount field %q requires a value", key)
+			return mount, errors.Wrap(errors.Errorf("mount field %q requires a value", key))
 		}
 	}
 	if mount.Source == "" || !path.IsAbs(mount.Destination) || path.Clean(mount.Destination) != mount.Destination ||
 		mount.Destination == "/" {
-		return mount, oops.Errorf("bind source and absolute non-root target are required")
+		return mount, errors.Wrap(errors.Errorf("bind source and absolute non-root target are required"))
 	}
 	mount.Source, err = filepath.Abs(mount.Source)
 	if err != nil {
 		return mount, errors.Wrap(err)
 	}
 	if _, err = os.Stat(mount.Source); err != nil {
-		return mount, oops.Errorf("bind source must exist: %w", err)
+		return mount, errors.Wrap(errors.Errorf("bind source must exist: %w", err))
 	}
 	return mount, nil
 }
@@ -67,18 +66,18 @@ func stringToMount(value string) (spec.Mount, error) {
 func volumeMount(value string) (spec.Mount, error) {
 	parts := strings.Split(value, ":")
 	if len(parts) < 2 || len(parts) > 3 || !filepath.IsAbs(parts[0]) {
-		return spec.Mount{}, oops.Errorf("only absolute host-path bind volumes are supported")
+		return spec.Mount{}, errors.Wrap(errors.Errorf("only absolute host-path bind volumes are supported"))
 	}
 	mode := "rw"
 	if len(parts) == volumeFieldCount {
 		mode = parts[2]
 	}
 	if mode != "ro" && mode != "rw" {
-		return spec.Mount{}, oops.Errorf("unsupported volume mode %q", mode)
+		return spec.Mount{}, errors.Wrap(errors.Errorf("unsupported volume mode %q", mode))
 	}
 	// 先校验目标，避免参数错误时创建宿主目录。
 	if !path.IsAbs(parts[1]) || path.Clean(parts[1]) != parts[1] || parts[1] == "/" {
-		return spec.Mount{}, oops.Errorf("volume target must be an absolute non-root path")
+		return spec.Mount{}, errors.Wrap(errors.Errorf("volume target must be an absolute non-root path"))
 	}
 	if _, err := os.Stat(parts[0]); os.IsNotExist(err) {
 		// #nosec G301 -- 保留 bind 源目录的既有 0755 权限，供容器中的非 root 用户访问。
@@ -102,17 +101,17 @@ func mergeEnv(image, files, values []string) ([]string, error) {
 	set := func(value string) error { return setEnvValue(&result, positions, value) }
 	for _, value := range image {
 		if err := set(value); err != nil {
-			return nil, err
+			return nil, errors.Wrap(err)
 		}
 	}
 	for _, name := range files {
 		if err := readEnvFile(name, set); err != nil {
-			return nil, err
+			return nil, errors.Wrap(err)
 		}
 	}
 	for _, value := range values {
 		if err := set(value); err != nil {
-			return nil, err
+			return nil, errors.Wrap(err)
 		}
 	}
 	compact := result[:0]
@@ -127,18 +126,18 @@ func mergeEnv(image, files, values []string) ([]string, error) {
 func writeSpec(bundle string, image *ManifestConfig, options runOptions, command []string) error {
 	config, err := readSpecConfig(bmc.BinDataFs)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	config.Process.Args, err = processArgs(image, options, command)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if err = setConsoleSize(config.Process, options, os.Stdin, os.Stdout, os.Stderr); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	config.Process.Cwd, err = processWorkingDirectory(image, options)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	root, err := os.OpenRoot(filepath.Join(bundle, "rootfs"))
 	if err != nil {
@@ -147,10 +146,10 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	defer root.Close()
 	cwd, err := containerPath(root, config.Process.Cwd)
 	if err != nil {
-		return oops.Errorf("resolve working directory: %w", err)
+		return errors.Wrap(errors.Errorf("resolve working directory: %w", err))
 	}
 	if err = root.MkdirAll(cwd, containerDirectoryMode); err != nil {
-		return oops.Errorf("create working directory: %w", err)
+		return errors.Wrap(errors.Errorf("create working directory: %w", err))
 	}
 	username := image.Config.User
 	if options.user != "" {
@@ -158,7 +157,7 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	account, err := resolveExecUser(root, username)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if account.Home == "" {
 		account.Home = "/"
@@ -169,15 +168,15 @@ func writeSpec(bundle string, image *ManifestConfig, options runOptions, command
 	}
 	config.Process.Env, err = mergeEnv(append(environment, image.Config.Env...), options.envFiles, options.env)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	config.Process.User, err = specUser(account)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	config.Root.Readonly = options.readonly
 	if err = configureMounts(root, bundle, &config, options); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	raw, err := json.Marshal(&config)
 	if err != nil {
@@ -221,11 +220,11 @@ func processArgs(image *ManifestConfig, options runOptions, command []string) ([
 	}
 	args := append(append([]string{}, entrypoint...), defaults...)
 	if len(args) == 0 || args[0] == "" {
-		return nil, oops.Errorf("no container command specified")
+		return nil, errors.Wrap(errors.Errorf("no container command specified"))
 	}
 	for _, arg := range args {
 		if strings.ContainsRune(arg, 0) {
-			return nil, oops.Errorf("command contains NUL")
+			return nil, errors.Wrap(errors.Errorf("command contains NUL"))
 		}
 	}
 	return args, nil
@@ -249,7 +248,7 @@ func setConsoleSize(process *spec.Process, options runOptions, stdin, stdout, st
 	if console != nil {
 		width, height, err := term.GetSize(int(console.Fd()))
 		if err != nil {
-			return oops.Errorf("read terminal size: %w", err)
+			return errors.Wrap(errors.Errorf("read terminal size: %w", err))
 		}
 		// runc 首次转发窗口尺寸发生在启动后，初始尺寸必须写进 OCI 配置。
 		process.ConsoleSize = &spec.Box{Height: uint(height), Width: uint(width)}
@@ -260,7 +259,7 @@ func setConsoleSize(process *spec.Process, options runOptions, stdin, stdout, st
 func resolveExecUser(root *os.Root, username string) (*user.ExecUser, error) {
 	passwdPath, err := containerPath(root, "/etc/passwd")
 	if err != nil {
-		return nil, oops.Errorf("resolve container passwd: %w", err)
+		return nil, errors.Wrap(errors.Errorf("resolve container passwd: %w", err))
 	}
 	passwd, _ := root.Open(passwdPath)
 	if passwd != nil {
@@ -268,7 +267,7 @@ func resolveExecUser(root *os.Root, username string) (*user.ExecUser, error) {
 	}
 	groupPath, err := containerPath(root, "/etc/group")
 	if err != nil {
-		return nil, oops.Errorf("resolve container group: %w", err)
+		return nil, errors.Wrap(errors.Errorf("resolve container group: %w", err))
 	}
 	group, _ := root.Open(groupPath)
 	if group != nil {
@@ -287,7 +286,7 @@ func resolveExecUser(root *os.Root, username string) (*user.ExecUser, error) {
 		account, err = user.GetExecUser(username, nil, passwd, group)
 	}
 	if err != nil {
-		return nil, oops.Errorf("resolve container user: %w", err)
+		return nil, errors.Wrap(errors.Errorf("resolve container user: %w", err))
 	}
 	return account, nil
 }
@@ -295,26 +294,26 @@ func resolveExecUser(root *os.Root, username string) (*user.ExecUser, error) {
 func addSpecMount(root *os.Root, config *spec.Spec, targets map[string]bool, mount spec.Mount) error {
 	resolved, err := containerPath(root, mount.Destination)
 	if err != nil {
-		return oops.Errorf("resolve mount target %q: %w", mount.Destination, err)
+		return errors.Wrap(errors.Errorf("resolve mount target %q: %w", mount.Destination, err))
 	}
 	mount.Destination = path.Join("/", filepath.ToSlash(resolved))
 	if mount.Destination == "/" {
-		return oops.Errorf("mount target must not resolve to container root")
+		return errors.Wrap(errors.Errorf("mount target must not resolve to container root"))
 	}
 	if targets[mount.Destination] {
-		return oops.Errorf("duplicate mount target %q", mount.Destination)
+		return errors.Wrap(errors.Errorf("duplicate mount target %q", mount.Destination))
 	}
 	// 不在已有挂载内创建目标，也不覆盖前序挂载。
 	for _, previous := range config.Mounts {
 		resolvedInner, errInner := containerPath(root, previous.Destination)
 		if errInner != nil {
-			return oops.Errorf("resolve previous mount target %q: %w", previous.Destination, errInner)
+			return errors.Wrap(errors.Errorf("resolve previous mount target %q: %w", previous.Destination, errInner))
 		}
 		previousTarget := path.Join("/", filepath.ToSlash(resolvedInner))
 		if previousTarget == "/" || mount.Destination == previousTarget ||
 			strings.HasPrefix(mount.Destination, previousTarget+"/") ||
 			strings.HasPrefix(previousTarget, mount.Destination+"/") {
-			return oops.Errorf("overlapping mount targets %q and %q", previousTarget, mount.Destination)
+			return errors.Wrap(errors.Errorf("overlapping mount targets %q and %q", previousTarget, mount.Destination))
 		}
 	}
 	targets[mount.Destination] = true
@@ -327,7 +326,7 @@ func configureMounts(root *os.Root, bundle string, config *spec.Spec, options ru
 	for _, value := range options.mounts {
 		mount, err := stringToMount(value)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		if errInner := addSpecMount(root, config, targets, mount); errInner != nil {
 			return errInner
@@ -336,7 +335,7 @@ func configureMounts(root *os.Root, bundle string, config *spec.Spec, options ru
 	for _, value := range options.volumes {
 		mount, err := volumeMount(value)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		if errInner := addSpecMount(root, config, targets, mount); errInner != nil {
 			return errInner
@@ -344,7 +343,7 @@ func configureMounts(root *os.Root, bundle string, config *spec.Spec, options ru
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return oops.Errorf("locate container launcher: %w", err)
+		return errors.Wrap(errors.Errorf("locate container launcher: %w", err))
 	}
 	// 根目录不允许用户 bind，避免启动器挂载在用户源目录内创建文件。
 	launcher := "/.bmc-exec-" + filepath.Base(bundle)
@@ -358,7 +357,7 @@ func configureMounts(root *os.Root, bundle string, config *spec.Spec, options ru
 	for _, name := range []string{"hosts", "resolv.conf"} {
 		resolved, errInner := containerPath(root, "/etc/"+name)
 		if errInner != nil {
-			return oops.Errorf("resolve network mount target: %w", errInner)
+			return errors.Wrap(errors.Errorf("resolve network mount target: %w", errInner))
 		}
 		target := path.Join("/", filepath.ToSlash(resolved))
 		if !targets[target] {
@@ -383,7 +382,7 @@ func configureMounts(root *os.Root, bundle string, config *spec.Spec, options ru
 func readEnvFile(name string, set func(string) error) error {
 	file, err := os.Open(name)
 	if err != nil {
-		return oops.Errorf("open env file: %w", err)
+		return errors.Wrap(errors.Errorf("open env file: %w", err))
 	}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -398,7 +397,7 @@ func readEnvFile(name string, set func(string) error) error {
 	scanErr := scanner.Err()
 	closeErr := file.Close()
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if scanErr != nil {
 		return errors.Wrap(scanErr)
@@ -412,10 +411,10 @@ func readEnvFile(name string, set func(string) error) error {
 func setEnvValue(result *[]string, positions map[string]int, value string) error {
 	key, _, hasValue := strings.Cut(value, "=")
 	if key == "" || strings.ContainsAny(key, "\x00\r\n") {
-		return oops.Errorf("invalid environment variable name")
+		return errors.Wrap(errors.Errorf("invalid environment variable name"))
 	}
 	if strings.ContainsRune(value, 0) {
-		return oops.Errorf("environment contains NUL")
+		return errors.Wrap(errors.Errorf("environment contains NUL"))
 	}
 	if !hasValue {
 		host, ok := os.LookupEnv(key)
@@ -447,7 +446,7 @@ func setMountField(mount *spec.Mount, key, val string, hasValue bool) (string, e
 		mount.Destination = val
 	case "type":
 		if val != bindMountType {
-			return key, oops.Errorf("only bind mounts are supported")
+			return key, errors.Wrap(errors.Errorf("only bind mounts are supported"))
 		}
 	case readonlyMountField, "ro":
 		key = readonlyMountField
@@ -456,14 +455,14 @@ func setMountField(mount *spec.Mount, key, val string, hasValue bool) (string, e
 			parsed, err := strconv.ParseBool(val)
 			ro = parsed
 			if err != nil {
-				return key, oops.Errorf("invalid readonly value")
+				return key, errors.Wrap(errors.Errorf("invalid readonly value"))
 			}
 		}
 		if ro {
 			mount.Options[1] = "ro"
 		}
 	default:
-		return key, oops.Errorf("unsupported mount field %q", key)
+		return key, errors.Wrap(errors.Errorf("unsupported mount field %q", key))
 	}
 	return key, nil
 }
@@ -477,7 +476,7 @@ func processWorkingDirectory(image *ManifestConfig, options runOptions) (string,
 		cwd = options.workdir
 	}
 	if !path.IsAbs(cwd) || strings.ContainsRune(cwd, 0) {
-		return "", oops.Errorf("working directory must be absolute")
+		return "", errors.Wrap(errors.Errorf("working directory must be absolute"))
 	}
 	return cwd, nil
 }

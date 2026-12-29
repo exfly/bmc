@@ -13,7 +13,6 @@ import (
 
 	"github.com/containerd/containerd/archive"
 	"github.com/containerd/containerd/archive/compression"
-	"github.com/samber/oops"
 
 	"github.com/exfly/bmc/pkg/errors"
 )
@@ -49,7 +48,7 @@ func archiveName(name string) bool {
 func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, error) {
 	file, err := os.Open(filename)
 	if err != nil {
-		return nil, oops.Errorf("open Docker save archive: %w", err)
+		return nil, errors.Wrap(errors.Errorf("open Docker save archive: %w", err))
 	}
 	defer file.Close()
 	origin := filepath.Join(bundle, "origin")
@@ -57,15 +56,15 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 		return nil, errors.Wrap(err)
 	}
 	if err = unpackImageArchive(ctx, file, origin); err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	manifest, err := readImageManifest(origin)
 	if err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	image, err := readImageConfig(origin, manifest.Config)
 	if err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	root := filepath.Join(bundle, "rootfs")
 	// #nosec G301 -- rootfs 位于私有 bundle 内，容器中的非 root 用户需要遍历根目录。
@@ -74,7 +73,7 @@ func loadImage(ctx context.Context, filename, bundle string) (*ManifestConfig, e
 	}
 	for _, name := range manifest.Layers {
 		if err = applyImageLayer(ctx, root, filepath.Join(origin, name)); err != nil {
-			return nil, err
+			return nil, errors.Wrap(err)
 		}
 	}
 	return image, nil
@@ -93,18 +92,18 @@ func unpackImageArchive(ctx context.Context, source io.Reader, origin string) er
 			return nil
 		}
 		if err != nil {
-			return oops.Errorf("read Docker save archive: %w", err)
+			return errors.Wrap(errors.Errorf("read Docker save archive: %w", err))
 		}
 		name := strings.TrimSuffix(strings.TrimPrefix(header.Name, "./"), "/")
 		if name == "." && header.Typeflag == tar.TypeDir {
 			continue
 		}
 		if !archiveName(name) || seen[name] {
-			return oops.Errorf("invalid or duplicate archive path %q", header.Name)
+			return errors.Wrap(errors.Errorf("invalid or duplicate archive path %q", header.Name))
 		}
 		seen[name] = true
 		if err = unpackImageEntry(reader, header, filepath.Join(origin, filepath.FromSlash(name))); err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 	}
 }
@@ -129,7 +128,7 @@ func unpackImageEntry(reader io.Reader, header *tar.Header, destination string) 
 		}
 		return errors.Wrap(closeErr)
 	default:
-		return oops.Errorf("unsupported outer archive entry type for %q", header.Name)
+		return errors.Wrap(errors.Errorf("unsupported outer archive entry type for %q", header.Name))
 	}
 }
 
@@ -137,19 +136,19 @@ func readImageManifest(origin string) (Manifest, error) {
 	var manifest Manifest
 	raw, err := os.ReadFile(filepath.Join(origin, "manifest.json"))
 	if err != nil {
-		return manifest, oops.Errorf("Docker save manifest required: %w", err)
+		return manifest, errors.Wrap(errors.Errorf("Docker save manifest required: %w", err))
 	}
 	var manifests []Manifest
 	if err = json.Unmarshal(raw, &manifests); err != nil {
-		return manifest, oops.Errorf("invalid manifest: %w", err)
+		return manifest, errors.Wrap(errors.Errorf("invalid manifest: %w", err))
 	}
 	if len(manifests) != 1 {
-		return manifest, oops.Errorf("exactly one image is required, found %d", len(manifests))
+		return manifest, errors.Wrap(errors.Errorf("exactly one image is required, found %d", len(manifests)))
 	}
 	manifest = manifests[0]
 	for _, name := range append([]string{manifest.Config}, manifest.Layers...) {
 		if !archiveName(name) {
-			return manifest, oops.Errorf("invalid manifest reference %q", name)
+			return manifest, errors.Wrap(errors.Errorf("invalid manifest reference %q", name))
 		}
 	}
 	return manifest, nil
@@ -158,19 +157,21 @@ func readImageManifest(origin string) (Manifest, error) {
 func readImageConfig(origin, name string) (*ManifestConfig, error) {
 	raw, err := os.ReadFile(filepath.Join(origin, name))
 	if err != nil {
-		return nil, oops.Errorf("read image config: %w", err)
+		return nil, errors.Wrap(errors.Errorf("read image config: %w", err))
 	}
 	var image ManifestConfig
 	if err = json.Unmarshal(raw, &image); err != nil {
-		return nil, oops.Errorf("invalid image config: %w", err)
+		return nil, errors.Wrap(errors.Errorf("invalid image config: %w", err))
 	}
 	if image.OS != "linux" || image.Architecture != runtime.GOARCH {
-		return nil, oops.Errorf("image must target linux/%s, got %s/%s", runtime.GOARCH, image.OS, image.Architecture)
+		return nil, errors.Wrap(errors.Errorf(
+			"image must target linux/%s, got %s/%s", runtime.GOARCH, image.OS, image.Architecture,
+		))
 	}
 	if len(image.Config.Volumes) > 0 ||
 		len(image.Config.Healthcheck) > 0 && string(image.Config.Healthcheck) != "null" ||
 		image.Config.StopSignal != "" && image.Config.StopSignal != "SIGTERM" && image.Config.StopSignal != "15" {
-		return nil, oops.Errorf("image volumes, healthcheck, and custom stop signals are not supported")
+		return nil, errors.Wrap(errors.Errorf("image volumes, healthcheck, and custom stop signals are not supported"))
 	}
 	return &image, nil
 }
@@ -178,12 +179,12 @@ func readImageConfig(origin, name string) (*ManifestConfig, error) {
 func applyImageLayer(ctx context.Context, root, name string) error {
 	layer, err := os.Open(name)
 	if err != nil {
-		return oops.Errorf("open layer: %w", err)
+		return errors.Wrap(errors.Errorf("open layer: %w", err))
 	}
 	stream, err := compression.DecompressStream(layer)
 	if err != nil {
 		_ = layer.Close()
-		return oops.Errorf("decompress layer: %w", err)
+		return errors.Wrap(errors.Errorf("decompress layer: %w", err))
 	}
 	_, err = archive.Apply(ctx, root, stream)
 	_ = stream.Close()
@@ -192,7 +193,7 @@ func applyImageLayer(ctx context.Context, root, name string) error {
 		err = closeErr
 	}
 	if err != nil {
-		return oops.Errorf("apply image layer: %w", err)
+		return errors.Wrap(errors.Errorf("apply image layer: %w", err))
 	}
 	return nil
 }

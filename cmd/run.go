@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/samber/oops"
 	"github.com/spf13/cobra"
 
 	"github.com/exfly/bmc/pkg/errors"
@@ -56,10 +55,10 @@ func newRunCommand(deps runDependencies) *cobra.Command {
 	flags.BoolVarP(&options.terminal, "tty", "t", false, "Allocate a terminal")
 	flags.BoolVar(&options.readonly, "read-only", false, "Mount root filesystem read-only")
 	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		return oops.Errorf(
+		return errors.Wrap(errors.Errorf(
 			"%w; use bmc run [OPTIONS] IMAGE.tar [COMMAND] [ARG...]; legacy --from/-f, --to, --cmd, --build-rootfs and --terminal were removed; -t now means --tty",
 			err,
-		)
+		))
 	})
 	return command
 }
@@ -71,7 +70,7 @@ func extractRuntime(bundle string) (string, error) {
 func extractRuntimeData(bundle string, data fs.ReadFileFS) (string, error) {
 	raw, err := data.ReadFile("bin/runc")
 	if err != nil {
-		return "", oops.Errorf("read embedded runtime: %w", err)
+		return "", errors.Wrap(errors.Errorf("read embedded runtime: %w", err))
 	}
 	filename := filepath.Join(bundle, "runc")
 	// #nosec G306 -- 嵌入 runc 需要执行权限，仅允许当前用户读写和执行。
@@ -101,23 +100,25 @@ func executeRun(
 		platform = runtime.GOOS
 	}
 	if platform != "linux" {
-		return oops.Errorf("bmc run requires Linux")
+		return errors.Wrap(errors.Errorf("bmc run requires Linux"))
 	}
 	if options.network != "host" {
-		return oops.Errorf("unsupported network mode %q: only host is supported (default)", options.network)
+		return errors.Wrap(errors.Errorf(
+			"unsupported network mode %q: only host is supported (default)", options.network,
+		))
 	}
 	if options.terminal && options.interactive && !stdinIsTerminal() {
-		return oops.Errorf("--tty requires a terminal on stdin")
+		return errors.Wrap(errors.Errorf("--tty requires a terminal on stdin"))
 	}
 	options.entrypointSet = cmd.Flags().Changed("entrypoint")
 	lock, err := lockDataRoot(dataRoot)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	defer lock.Close()
 	bundle, lease, err := newContainer(dataRoot)
 	if err != nil {
-		return oops.Errorf("create private bundle: %w", err)
+		return errors.Wrap(errors.Errorf("create private bundle: %w", err))
 	}
 	defer lease.Close()
 	prepared := false
@@ -128,20 +129,20 @@ func executeRun(
 	}()
 	image, err := loadImage(cmd.Context(), args[0], bundle)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if err = writeSpec(bundle, image, options, args[1:]); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	bin, err := trustedRuntime(deps, bundle)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if err = writeMetadata(
 		bundle,
 		containerMetadata{Version: 1, ID: filepath.Base(bundle), Status: statusRunning},
 	); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	prepared = true
 	_ = lock.Close()

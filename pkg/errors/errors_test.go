@@ -57,6 +57,37 @@ func TestWrapCallerLine(t *testing.T) {
 	require.Equal(t, line+1, frames[0].Line)
 }
 
+func TestErrorfAndStacktrace(t *testing.T) {
+	t.Parallel()
+
+	require.Empty(t, errors.Stacktrace(nil))
+	require.Empty(t, errors.Stacktrace(errors.New("plain")))
+	cause := &os.PathError{Op: "open", Path: "missing", Err: os.ErrNotExist}
+	formatted := errors.Errorf("read %s: %w", "config", cause)
+	require.EqualError(t, formatted, "read config: "+cause.Error())
+	require.Same(t, cause, errors.Unwrap(formatted))
+	_, file, line, _ := runtime.Caller(0)
+	err := errors.Wrap(formatted)
+	var detailed oops.OopsError
+	require.ErrorAs(t, err, &detailed)
+	require.Same(t, formatted, errors.Unwrap(err))
+	require.Equal(t, file, detailed.StackFrames()[0].File)
+	require.Equal(t, line+1, detailed.StackFrames()[0].Line)
+	require.Contains(t, errors.Stacktrace(err), "errors_test.go:")
+	require.Contains(t, errors.Stacktrace(errors.Wrap(err)), "TestErrorfAndStacktrace")
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestStacktraceOmitsContext(t *testing.T) {
+	t.Parallel()
+
+	err := oops.With("secret", "private-context-marker").Errorf("safe message")
+	stack := errors.Stacktrace(err)
+	require.Contains(t, stack, "errors_test.go:")
+	require.NotContains(t, stack, "private-context-marker")
+	require.NotContains(t, stack, "safe message")
+}
+
 func TestStandardErrors(t *testing.T) {
 	t.Parallel()
 

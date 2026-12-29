@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/samber/oops"
 	"github.com/spf13/cobra"
 
 	"github.com/exfly/bmc/pkg/errors"
@@ -53,7 +52,7 @@ func privateDirectory(path string) error {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || info.Mode().Perm() != 0700 || !ok || int64(stat.Uid) != int64(os.Geteuid()) {
-		return oops.Errorf("%s must be a private directory owned by the current user (0700)", path)
+		return errors.Wrap(errors.Errorf("%s must be a private directory owned by the current user (0700)", path))
 	}
 	return nil
 }
@@ -77,13 +76,13 @@ func lockFile(path string, nonblock bool) (*os.File, error) {
 
 func lockDataRoot(root string) (*os.File, error) {
 	if !filepath.IsAbs(root) {
-		return nil, oops.Errorf("--data-root must be absolute")
+		return nil, errors.Wrap(errors.Errorf("--data-root must be absolute"))
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, errors.Wrap(err)
 	}
 	if err := privateDirectory(root); err != nil {
-		return nil, err
+		return nil, errors.Wrap(err)
 	}
 	return lockFile(filepath.Join(root, ".lock"), false)
 }
@@ -91,11 +90,11 @@ func lockDataRoot(root string) (*os.File, error) {
 func readMetadata(root, id string) (containerMetadata, error) {
 	var metadata containerMetadata
 	if !validContainerID(id) {
-		return metadata, oops.Errorf("invalid container ID %q", id)
+		return metadata, errors.Wrap(errors.Errorf("invalid container ID %q", id))
 	}
 	bundle := filepath.Join(root, id)
 	if err := privateDirectory(bundle); err != nil {
-		return metadata, err
+		return metadata, errors.Wrap(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(bundle, "metadata.json"))
 	if err != nil {
@@ -106,7 +105,7 @@ func readMetadata(root, id string) (containerMetadata, error) {
 	}
 	if metadata.Version != 1 || metadata.ID != id ||
 		(metadata.Status != statusRunning && metadata.Status != statusExited) {
-		return metadata, oops.Errorf("invalid metadata for container %s", id)
+		return metadata, errors.Wrap(errors.Errorf("invalid metadata for container %s", id))
 	}
 	return metadata, nil
 }
@@ -141,7 +140,7 @@ func runnerActive(bundle string) (bool, error) {
 		return true, nil
 	}
 	if err != nil {
-		return false, err
+		return false, errors.Wrap(err)
 	}
 	return false, errors.Wrap(file.Close())
 }
@@ -153,9 +152,9 @@ func trustedRuntime(deps runDependencies, dir string) (string, error) {
 	}
 	bin, err := extract(dir)
 	if err == nil && !filepath.IsAbs(bin) {
-		err = oops.Errorf("runtime path must be absolute")
+		err = errors.Wrap(errors.Errorf("runtime path must be absolute"))
 	}
-	return bin, err
+	return bin, errors.Wrap(err)
 }
 
 func runtimeCommand(ctx context.Context, bin, bundle string, args ...string) ([]byte, error) {
@@ -163,7 +162,7 @@ func runtimeCommand(ctx context.Context, bin, bundle string, args ...string) ([]
 	command := exec.CommandContext(ctx, bin, append([]string{"--root", filepath.Join(bundle, "state")}, args...)...)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		return output, oops.Errorf("runc %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+		return output, errors.Wrap(errors.Errorf("runc %s: %w: %s", args[0], err, strings.TrimSpace(string(output))))
 	}
 	return output, nil
 }
@@ -172,7 +171,7 @@ func runtimeCommand(ctx context.Context, bin, bundle string, args ...string) ([]
 func containerState(ctx context.Context, bin, bundle string) (string, error) {
 	stateDir := filepath.Join(bundle, "state")
 	if info, err := os.Lstat(stateDir); err == nil && !info.IsDir() {
-		return "", oops.Errorf("invalid runtime state directory")
+		return "", errors.Wrap(errors.Errorf("invalid runtime state directory"))
 	}
 	raw, err := runtimeCommand(ctx, bin, bundle, "state", filepath.Base(bundle))
 	if err != nil {
@@ -182,23 +181,23 @@ func containerState(ctx context.Context, bin, bundle string) (string, error) {
 			strings.Contains(string(raw), "does not exist") {
 			return statusAbsent, nil
 		}
-		return "", err
+		return "", errors.Wrap(err)
 	}
 	var state struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 	}
 	if err = json.Unmarshal(raw, &state); err != nil {
-		return "", oops.Errorf("invalid runc state: %w", err)
+		return "", errors.Wrap(errors.Errorf("invalid runc state: %w", err))
 	}
 	if state.ID != filepath.Base(bundle) {
-		return "", oops.Errorf("runc state ID mismatch")
+		return "", errors.Wrap(errors.Errorf("runc state ID mismatch"))
 	}
 	switch state.Status {
 	case statusRunning, "created", "paused", statusStopped:
 		return state.Status, nil
 	}
-	return "", oops.Errorf("unknown runc status %q", state.Status)
+	return "", errors.Wrap(errors.Errorf("unknown runc status %q", state.Status))
 }
 
 func waitStopped(ctx context.Context, bin, bundle string, timeout time.Duration) (bool, error) {
@@ -206,7 +205,7 @@ func waitStopped(ctx context.Context, bin, bundle string, timeout time.Duration)
 	for {
 		state, err := containerState(ctx, bin, bundle)
 		if err != nil {
-			return false, err
+			return false, errors.Wrap(err)
 		}
 		if state == statusStopped || state == statusAbsent {
 			return true, nil
@@ -225,7 +224,7 @@ func waitStopped(ctx context.Context, bin, bundle string, timeout time.Duration)
 func signalContainer(ctx context.Context, bin, bundle, signal string) error {
 	if _, err := runtimeCommand(ctx, bin, bundle, "kill", filepath.Base(bundle), signal); err != nil {
 		if stopped, stateErr := waitStopped(ctx, bin, bundle, 0); stateErr != nil || !stopped {
-			return err
+			return errors.Wrap(err)
 		}
 	}
 	return nil
@@ -234,24 +233,24 @@ func signalContainer(ctx context.Context, bin, bundle, signal string) error {
 func stopContainer(ctx context.Context, bin, bundle string, timeout time.Duration) error {
 	stopped, err := waitContainerStarted(ctx, bin, bundle)
 	if err != nil || stopped {
-		return err
+		return errors.Wrap(err)
 	}
 	if errInner := signalContainer(ctx, bin, bundle, "TERM"); errInner != nil {
 		return errInner
 	}
 	stopped, err = waitStopped(ctx, bin, bundle, timeout)
 	if err != nil || stopped {
-		return err
+		return errors.Wrap(err)
 	}
 	if err = signalContainer(ctx, bin, bundle, "KILL"); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	stopped, err = waitStopped(ctx, bin, bundle, runtimeConfirmTimeout)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if !stopped {
-		return oops.Errorf("runtime did not confirm container stopped")
+		return errors.Wrap(errors.Errorf("runtime did not confirm container stopped"))
 	}
 	return nil
 }
@@ -259,28 +258,28 @@ func stopContainer(ctx context.Context, bin, bundle string, timeout time.Duratio
 func removeContainer(ctx context.Context, bin, bundle string) error {
 	active, err := runnerActive(bundle)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if active {
-		return oops.Errorf("container is active")
+		return errors.Wrap(errors.Errorf("container is active"))
 	}
 	state, err := containerState(ctx, bin, bundle)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if state != statusStopped && state != statusAbsent {
-		return oops.Errorf("container is active")
+		return errors.Wrap(errors.Errorf("container is active"))
 	}
 	if state != statusAbsent {
 		if _, err = runtimeCommand(ctx, bin, bundle, "delete", filepath.Base(bundle)); err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		state, err = containerState(ctx, bin, bundle)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		if state != statusAbsent {
-			return oops.Errorf("runtime did not confirm container deleted")
+			return errors.Wrap(errors.Errorf("runtime did not confirm container deleted"))
 		}
 	}
 	return errors.Wrap(os.RemoveAll(bundle))
@@ -304,11 +303,11 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 	}
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		if timeout < 0 {
-			return oops.Errorf("stop timeout must be non-negative")
+			return errors.Wrap(errors.Errorf("stop timeout must be non-negative"))
 		}
 		lock, err := lockDataRoot(root)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		defer lock.Close()
 		temp, err := os.MkdirTemp(root, ".runtime-")
@@ -318,14 +317,14 @@ func newLifecycleCommand(name string, deps runDependencies) *cobra.Command {
 		defer os.RemoveAll(temp)
 		bin, err := trustedRuntime(deps, temp)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		if name == "ps" {
 			return listContainers(cmd, root, bin, all, quiet)
 		}
 		for _, id := range args {
 			if err = executeLifecycle(cmd, root, bin, name, id, timeout); err != nil {
-				return err
+				return errors.Wrap(err)
 			}
 		}
 		return nil
@@ -344,7 +343,7 @@ func newContainer(root string) (string, *os.File, error) {
 	}
 	lease, err := lockFile(filepath.Join(bundle, ".lease"), false)
 	if err != nil {
-		return bundle, nil, err
+		return bundle, nil, errors.Wrap(err)
 	}
 	return bundle, lease, nil
 }
@@ -352,45 +351,45 @@ func newContainer(root string) (string, *os.File, error) {
 func finishContainer(root, bundle, bin string, autoRemove bool, runErr error) error {
 	lock, err := lockDataRoot(root)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	defer lock.Close()
 	metadata, err := readMetadata(root, filepath.Base(bundle))
 	if errors.Is(err, os.ErrNotExist) {
-		return runErr
+		return errors.Wrap(runErr)
 	} // 并发 rm 已完成。
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
 	state, err := containerState(ctx, bin, bundle)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if state != statusAbsent && state != statusStopped {
 		if err = signalContainer(ctx, bin, bundle, "KILL"); err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 		stopped, errInner := waitStopped(ctx, bin, bundle, runtimeConfirmTimeout)
 		if errInner != nil {
 			return errInner
 		}
 		if !stopped {
-			return oops.Errorf("runtime did not confirm container stopped")
+			return errors.Wrap(errors.Errorf("runtime did not confirm container stopped"))
 		}
 	}
 	metadata.Status = statusExited
 	metadata.ExitCode = exitCode(runErr)
 	if err = writeMetadata(bundle, metadata); err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if autoRemove {
 		if err = removeContainer(ctx, bin, bundle); err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 	}
-	return runErr
+	return errors.Wrap(runErr)
 }
 
 func listContainers(cmd *cobra.Command, root, bin string, all, quiet bool) error {
@@ -417,15 +416,15 @@ func listContainers(cmd *cobra.Command, root, bin string, all, quiet bool) error
 func printContainer(ctx context.Context, cmd *cobra.Command, root, bin, id string, all, quiet bool) error {
 	metadata, err := readMetadata(root, id)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	bundle := filepath.Join(root, metadata.ID)
 	active, err := runnerActive(bundle)
 	if err != nil {
-		return err
+		return errors.Wrap(err)
 	}
 	if info, statErr := os.Lstat(filepath.Join(bundle, "state")); statErr == nil && !info.IsDir() {
-		return oops.Errorf("invalid runtime state directory")
+		return errors.Wrap(errors.Errorf("invalid runtime state directory"))
 	}
 	state := statusRunning
 	// 活跃租约和 running metadata 已发布，但 runc 尚未写入 state.json 时只展示运行中。
@@ -433,7 +432,7 @@ func printContainer(ctx context.Context, cmd *cobra.Command, root, bin, id strin
 	if !active || metadata.Status != statusRunning || !os.IsNotExist(stateErr) {
 		state, err = containerState(ctx, bin, bundle)
 		if err != nil {
-			return err
+			return errors.Wrap(err)
 		}
 	}
 	status := statusExited
@@ -457,11 +456,11 @@ func waitContainerStarted(ctx context.Context, bin, bundle string) (bool, error)
 	for {
 		state, err := containerState(ctx, bin, bundle)
 		if err != nil {
-			return false, err
+			return false, errors.Wrap(err)
 		}
 		active, err := runnerActive(bundle)
 		if err != nil {
-			return false, err
+			return false, errors.Wrap(err)
 		}
 		if state != statusAbsent || !active {
 			if state == statusAbsent || state == statusStopped {
@@ -470,7 +469,7 @@ func waitContainerStarted(ctx context.Context, bin, bundle string) (bool, error)
 			break
 		}
 		if time.Now().After(deadline) {
-			return false, oops.Errorf("container is still starting; retry stop")
+			return false, errors.Wrap(errors.Errorf("container is still starting; retry stop"))
 		}
 		select {
 		case <-ctx.Done():
@@ -483,7 +482,7 @@ func waitContainerStarted(ctx context.Context, bin, bundle string) (bool, error)
 
 func executeLifecycle(cmd *cobra.Command, root, bin, name, id string, timeout int) error {
 	if _, err := readMetadata(root, id); err != nil {
-		return oops.Errorf("container %s: %w", id, err)
+		return errors.Wrap(errors.Errorf("container %s: %w", id, err))
 	}
 	bundle := filepath.Join(root, id)
 	ctx, cancel := context.WithTimeout(cmd.Context(), time.Duration(timeout)*time.Second+runtimeCommandTimeout)
@@ -495,7 +494,7 @@ func executeLifecycle(cmd *cobra.Command, root, bin, name, id string, timeout in
 	}
 	cancel()
 	if err != nil {
-		return oops.Errorf("container %s: %w", id, err)
+		return errors.Wrap(errors.Errorf("container %s: %w", id, err))
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), id)
 	return nil

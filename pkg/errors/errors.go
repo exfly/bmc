@@ -2,6 +2,8 @@ package errors
 
 import (
 	stdliberrors "errors"
+	"fmt"
+	"strings"
 
 	"github.com/samber/oops"
 )
@@ -24,6 +26,25 @@ func Unwrap(err error) error {
 
 func Join(errs ...error) error {
 	return stdliberrors.Join(errs...)
+}
+
+func Errorf(format string, args ...any) error {
+	return fmt.Errorf(format, args...)
+}
+
+// Stacktrace 只返回调用位置，不输出错误上下文中的私密数据。
+func Stacktrace(err error) string {
+	var detailed oops.OopsError
+	if !As(err, &detailed) {
+		return ""
+	}
+	var frames []string
+	for line := range strings.SplitSeq(detailed.Stacktrace(), "\n") {
+		if strings.HasPrefix(line, "  --- at ") {
+			frames = append(frames, line)
+		}
+	}
+	return strings.Join(frames, "\n")
 }
 
 func Wrap(err error) error {

@@ -3,17 +3,53 @@ package cmd
 import (
 	"archive/tar"
 	"context"
-	"errors"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 
-	"github.com/samber/oops"
+	"github.com/exfly/bmc/pkg/errors"
+
 	"github.com/stretchr/testify/require"
 )
+
+func TestOopsOnlyInProjectErrors(t *testing.T) {
+	t.Parallel()
+	root := ".."
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
+		require.NoError(t, walkErr)
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", "node_modules", "tmp", "__pycache__", ".ruff_cache", ".pytest_cache", ".mypy_cache":
+				return filepath.SkipDir
+			}
+			if name == filepath.Join(root, "pkg", "errors") ||
+				name == filepath.Join(root, "openspec", "changes", "archive") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") {
+			return nil
+		}
+		tree, parseErr := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		require.NoError(t, parseErr)
+		for _, imported := range tree.Imports {
+			path, unquoteErr := strconv.Unquote(imported.Path.Value)
+			require.NoError(t, unquoteErr)
+			require.NotEqual(t, "github.com/samber/oops", path, "%s: 只能通过项目 pkg/errors 使用 oops", name)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
 
 func TestExternalErrorsHaveBusinessStack(t *testing.T) {
 	t.Parallel()
@@ -27,6 +63,20 @@ func TestExternalErrorsHaveBusinessStack(t *testing.T) {
 		cause    error
 		function string
 	}{
+		{"trusted runtime dependency", func() error {
+			_, err := trustedRuntime(runDependencies{runtime: func(string) (string, error) { return "", os.ErrPermission }}, t.TempDir())
+			return err
+		}, os.ErrPermission, "trustedRuntime"},
+		{"runtime exit", func() error {
+			bundle := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bundle, "init.pid"), []byte("1"), 0600))
+			return runtimeExitResult(exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 7").Run(), bundle)
+		}, nil, "runtimeExitResult"},
+		{"env callback", func() error {
+			name := filepath.Join(t.TempDir(), "env")
+			require.NoError(t, os.WriteFile(name, []byte("KEY=value\n"), 0600))
+			return readEnvFile(name, func(string) error { return os.ErrPermission })
+		}, os.ErrPermission, "readEnvFile"},
 		{"image mkdir", func() error { _, err := loadImage(context.Background(), os.DevNull, missing); return err }, os.ErrNotExist, "loadImage"},
 		{"image directory", func() error {
 			return unpackImageEntry(nil, &tar.Header{Typeflag: tar.TypeDir}, filepath.Join(os.DevNull, "child"))
@@ -74,13 +124,11 @@ func TestExternalErrorsHaveBusinessStack(t *testing.T) {
 			if tc.cause != nil {
 				require.ErrorIs(t, err, tc.cause)
 			}
-			var detailed oops.OopsError
-			require.ErrorAs(t, err, &detailed)
-			require.Error(t, errors.Unwrap(detailed))
-			frames := detailed.StackFrames()
-			require.NotEmpty(t, frames)
-			require.Equal(t, tc.function, frames[0].Function)
-			require.NotContains(t, frames[0].File, "_test.go")
+			require.NotEmpty(t, errors.Stacktrace(err))
+			require.Error(t, errors.Unwrap(err))
+			frame, _, _ := strings.Cut(errors.Stacktrace(err), "\n")
+			require.True(t, strings.HasSuffix(frame, " "+tc.function+"()"), frame)
+			require.NotContains(t, frame, "_test.go")
 		})
 	}
 }

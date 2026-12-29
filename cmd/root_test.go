@@ -97,6 +97,10 @@ func TestContainerExec(t *testing.T) {
 			var status *exec.ExitError
 			require.ErrorAs(t, err, &status, string(output))
 			require.Equal(t, tc.code, status.ExitCode(), string(output))
+			if tc.name != "argv" {
+				require.Contains(t, string(output), "cmd/exec.go:")
+				require.Contains(t, string(output), "execContainer")
+			}
 		})
 	}
 }
