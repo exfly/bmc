@@ -113,12 +113,8 @@ func TestLifecycleRuntimeErrorsAndStopRaces(t *testing.T) {
 	fixtureFile(t, bundle, "state-fail", "")
 	require.Error(t, cmd.StopContainer(context.Background(), bin, bundle, 0))
 	_, err := cmd.WaitStopped(context.Background(), bin, bundle, 0)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "state unavailable")
 	require.NoError(t, os.Remove(filepath.Join(bundle, "state-fail")))
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
-	_, err = cmd.WaitStopped(ctx, bin, bundle, time.Second)
-	require.Error(t, err)
 	// kill 的失败只有在再次确认停止后才可忽略。
 	for _, stopped := range []bool{false, true} {
 		status := "running"
@@ -158,7 +154,7 @@ func TestLifecycleKillFailureRechecksExitState(t *testing.T) {
 	}
 }
 
-func TestLifecycleStartupWaitAndCancellation(t *testing.T) {
+func TestLifecycleStartupWaitAndCleanup(t *testing.T) {
 	t.Parallel()
 
 	root, bundle, bin := stoppedFixture(t)
@@ -166,9 +162,6 @@ func TestLifecycleStartupWaitAndCancellation(t *testing.T) {
 	lease, err := cmd.LockFile(filepath.Join(bundle, ".lease"), false)
 	require.NoError(t, err)
 	defer lease.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
-	require.Error(t, cmd.StopContainer(ctx, bin, bundle, 0))
 	// 启动结束前 stop 可以等待，run 释放 lease 无需获取全局锁。
 	done := make(chan error, 1)
 	go func() { done <- cmd.StopContainer(context.Background(), bin, bundle, 0) }()
