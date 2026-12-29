@@ -6,6 +6,10 @@ variable "GO_VERSION" {
   }
 }
 
+variable "DOCKER_REGISTRY" {
+  default = "docker.1ms.run"
+}
+
 variable "VERSION" {
   default = "dev"
 }
@@ -21,6 +25,7 @@ target "binary" {
   args = {
     VERSION = VERSION
     GO_VERSION = GO_VERSION
+    DOCKER_REGISTRY = DOCKER_REGISTRY != "" ? DOCKER_REGISTRY : "docker.1ms.run"
   }
   output = ["type=local,dest=."]
 }

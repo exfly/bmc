@@ -18,7 +18,7 @@ func TestRuntimeDownloadIsPinnedAndVerified(t *testing.T) {
 	require.NoError(t, err)
 	text := string(raw)
 	require.NotContains(t, strings.Fields(text), "jq", "下载 runc 不应额外安装 jq")
-	for _, required := range []string{"ARG GO_VERSION", "golang:${GO_VERSION}-alpine", "rm -rf bin", "bash scripts/download-runc.sh"} {
+	for _, required := range []string{"ARG GO_VERSION", "ARG DOCKER_REGISTRY=docker.1ms.run", "${DOCKER_REGISTRY}/library/golang:${GO_VERSION}-alpine", "rm -rf bin", "bash scripts/download-runc.sh"} {
 		require.Contains(t, text, required, "Dockerfile missing %q", required)
 	}
 }
@@ -29,13 +29,19 @@ func TestBakeTargets(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("需要 Docker Buildx 检查 Bake 配置")
 	}
-	for _, version := range []string{"", "bake-test"} {
-		t.Run("version="+version, func(t *testing.T) {
+	for _, test := range []struct{ version, registry, wantRegistry string }{
+		{"", "<unset>", "docker.1ms.run"}, {"bake-test", "<unset>", "docker.1ms.run"},
+		{"", "", "docker.1ms.run"}, {"bake-test", "", "docker.1ms.run"},
+		{"", "registry.example:5000", "registry.example:5000"}, {"bake-test", "registry.example:5000", "registry.example:5000"},
+		{"", "docker.io", "docker.io"}, {"bake-test", "docker.io", "docker.io"},
+	} {
+		version, registry := test.version, test.registry
+		t.Run("registry="+registry+"/version="+version, func(t *testing.T) {
 			t.Parallel()
 
 			cmd := exec.Command("bash", "scripts/build.sh", "--print")
 			for _, entry := range os.Environ() {
-				if !strings.HasPrefix(entry, "VERSION=") {
+				if !strings.HasPrefix(entry, "VERSION=") && !strings.HasPrefix(entry, "DOCKER_REGISTRY=") {
 					cmd.Env = append(cmd.Env, entry)
 				}
 			}
@@ -43,6 +49,9 @@ func TestBakeTargets(t *testing.T) {
 				cmd.Env = append(cmd.Env, "VERSION="+version)
 			} else {
 				version = "dev"
+			}
+			if registry != "<unset>" {
+				cmd.Env = append(cmd.Env, "DOCKER_REGISTRY="+registry)
 			}
 			output, err := cmd.Output()
 			require.NoError(t, err, "读取 Bake 配置失败: %v\n%s", err, output)
@@ -76,6 +85,7 @@ func TestBakeTargets(t *testing.T) {
 				require.Equal(t, "Dockerfile", target.Dockerfile, "%s 构建配置错误: %+v", arch, target)
 				require.Equal(t, "binary", target.Target, "%s 构建配置错误: %+v", arch, target)
 				require.Equal(t, []string{"linux/" + arch}, target.Platforms, "%s 构建配置错误: %+v", arch, target)
+				require.Equal(t, test.wantRegistry, target.Args["DOCKER_REGISTRY"])
 				require.Equal(t, version, target.Args["VERSION"], "%s 构建配置错误: %+v", arch, target)
 				require.Len(t, target.Output, 1, "%s 构建配置错误: %+v", arch, target)
 				require.Equal(t, "local", target.Output[0].Type, "%s 构建配置错误: %+v", arch, target)

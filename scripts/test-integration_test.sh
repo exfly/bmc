@@ -145,7 +145,7 @@ case "$1" in
         cat > "$TEST_RECORD/darwin-heredoc"
         shift
         source= image= distros=
-        while [[ "$1" != golang:* ]]; do
+        while [[ "$1" != */library/golang:* ]]; do
             if [[ "$1" == --mount ]]; then
                 case "$2" in
                     *,dst=/src,readonly) source=${2#type=bind,src=}; source=${source%,dst=/src,readonly} ;;
@@ -156,7 +156,7 @@ case "$1" in
             fi
             shift
         done
-        [[ "$1" == golang:1.25.0 && "$2" == bash && "$3" == -s && "$4" == -- ]]
+        [[ "$1" == "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" && "$2" == bash && "$3" == -s && "$4" == -- ]]
         [[ "$5" == /src && "$6" == /image.tar && -z "$7" && "$8" == /tmp ]]
         [[ -n "$source" && -n "$image" ]]
         export TEST_LAUNCHER=$PPID TEST_OS=Linux
@@ -290,7 +290,7 @@ export BMC_BIN=
 rm -f "$TEST_RECORD/docker"
 run 0
 cmp "$TEST_RECORD/linux-heredoc" "$TEST_RECORD/darwin-heredoc"
-for argument in --privileged --user 0:0 --rm -i golang:1.25.0; do
+for argument in --privileged --user 0:0 --rm -i "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0"; do
     grep -Fxq -- "$argument" "$TEST_RECORD/docker"
 done
 grep -Fxq "type=bind,src=$repo,dst=/src,readonly" "$TEST_RECORD/docker"
@@ -311,9 +311,9 @@ IMAGE_TAR= run 0
 # 两个平台的默认、自定义和空仓库值都用于完整的 pull/save 参数。
 for TEST_OS in Linux Darwin; do
     TEST_FAIL_IMAGE=debian:13 TEST_PULL_STATUS=34 BMC_BIN= IMAGE_TAR= run 34
-    ! grep -Fxq 'golang:1.25.0' "$TEST_RECORD/docker"
+    ! grep -Fxq "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" "$TEST_RECORD/docker"
     TEST_FAIL_IMAGE=ubuntu:26.04 TEST_SAVE_STATUS=35 BMC_BIN= IMAGE_TAR= run 35
-    ! grep -Fxq 'golang:1.25.0' "$TEST_RECORD/docker"
+    ! grep -Fxq "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" "$TEST_RECORD/docker"
     for registry in default docker.io ''; do
         if [[ "$registry" == default ]]; then
             unset DOCKER_REGISTRY

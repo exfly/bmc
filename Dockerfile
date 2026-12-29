@@ -2,7 +2,8 @@
 # docker.io/docker/dockerfile:1
 
 ARG GO_VERSION
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+ARG DOCKER_REGISTRY=docker.1ms.run
+FROM --platform=$BUILDPLATFORM ${DOCKER_REGISTRY}/library/golang:${GO_VERSION}-alpine AS build
 
 WORKDIR /app
 

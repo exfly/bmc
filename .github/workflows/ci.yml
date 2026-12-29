@@ -38,6 +38,7 @@ jobs:
     permissions:
       contents: write
     env:
+      DOCKER_REGISTRY: docker.io
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
       # DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       # DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

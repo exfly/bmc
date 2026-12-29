@@ -137,6 +137,15 @@ grep -Fq 'run: bash scripts/ci.sh' "$workflow"
 grep -Fq 'timeout-minutes: 20' "$workflow"
 grep -Fq "GITHUB_RELEASE_PROXY_PREFIX: ''" "$workflow"
 grep -Fq 'DOCKER_REGISTRY: docker.io' "$workflow"
+if ! awk '
+    /^  build:/ { build = 1 }
+    build && /^    steps:/ { exit }
+    build && /^      DOCKER_REGISTRY: docker.io$/ { found = 1 }
+    END { exit !found }
+' "$workflow"; then
+    printf '%s\n' 'build job 必须显式设置 DOCKER_REGISTRY: docker.io' >&2
+    exit 1
+fi
 for script in test_test run_test test-integration_test lint_test ci_test; do
     grep -Fq "bash scripts/$script.sh" "$workflow"
 done

@@ -106,7 +106,7 @@ if [[ "$os" == Darwin ]]; then
     go_version=$(awk '$1 == "go" { print $2 }' "$root/go.mod")
     [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'go.mod 的 Go 版本必须是完整版本号'
     executor+=(-v bmc-go-cache:/tmp/gocache
-        "golang:$go_version" bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}" "$os")
+        "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:$go_version" bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}" "$os")
 fi
 printf '%s\n' '[integration] 在 Linux root 环境编译并运行集成测试'
 # BMC/runc 会创建独立会话，Linux 中断时需等原测试完成清理。

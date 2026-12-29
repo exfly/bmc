@@ -24,7 +24,7 @@ set -euo pipefail
 printf '%s\0' "$@" > "$TEST_RECORD/docker"
 [[ "${TEST_DOCKER_STATUS:-0}" == 0 ]] || exit "$TEST_DOCKER_STATUS"
 shift
-while [[ "$1" != golang:1.25.0 ]]; do
+while [[ "$1" != "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" ]]; do
     case "$1" in
         --mount) source=${2#type=bind,src=}; source=${source%,dst=/src}; shift 2 ;;
         -e) export "$2"; shift 2 ;;
@@ -133,7 +133,7 @@ for arch in amd64 arm64; do
     grep -Fxq "https://gh-proxy.org/https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$TEST_RECORD/curl"
     docker_args=()
     while IFS= read -r -d '' arg; do docker_args+=("$arg"); done < "$TEST_RECORD/docker"
-    prefix=("${expected[@]}" -e GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ golang:1.25.0)
+    prefix=("${expected[@]}" -e GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0")
     printf '%s\0' "${prefix[@]}" > "$work/expected"
     printf '%s\0' "${docker_args[@]:0:${#prefix[@]}}" > "$work/actual"
     cmp "$work/expected" "$work/actual"

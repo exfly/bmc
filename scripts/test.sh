@@ -74,7 +74,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
     printf '%s\n' '[test] 在 Linux Docker 环境运行测试'
     go_version=$(awk '$1 == "go" { print $2 }' "$root/go.mod")
     [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'go.mod 的 Go 版本必须是完整版本号\n' >&2; exit 1; }
-    executor+=("golang:$go_version" bash -s --)
+    executor+=("${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:$go_version" bash -s --)
 fi
 
 "${executor[@]}" "$root" "$work" "$profile" "$outputdir" "$@" <<'BASH'
