@@ -5,6 +5,21 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/repo/scripts" "$work/repo/tools/runc" "$work/bin"
 cp "$root/scripts/download-runc.sh" "$work/repo/scripts/"
+cp -R "$root/scripts/runc-metadata" "$work/repo/scripts/"
+mkdir -p "$work/repo/pkg/errors"
+cp "$root/go.mod" "$root/go.sum" "$work/repo/"
+cp "$root/pkg/errors/errors.go" "$work/repo/pkg/errors/"
+export TEST_GO="$(command -v go)"
+cat > "$work/bin/go" <<'SH'
+#!/bin/bash
+[[ "$1" == run && "$2" == ./scripts/runc-metadata ]] || exit 99
+exec "$TEST_GO" "$@"
+SH
+cat > "$work/bin/jq" <<'SH'
+#!/bin/bash
+printf '下载流程不应依赖 jq\n' >&2
+exit 99
+SH
 export PATH="$work/bin:$PATH" RECORD="$work/record"
 unset GITHUB_RELEASE_PROXY_PREFIX
 cat > "$work/bin/curl" <<'SH'

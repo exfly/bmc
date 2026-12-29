@@ -17,7 +17,7 @@ COPY . .
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
-RUN apk add --no-cache bash curl jq \
+RUN apk add --no-cache bash curl \
 	&& rm -rf bin \
 	&& bash scripts/download-runc.sh "${TARGETARCH}"
 RUN env \

@@ -8,7 +8,7 @@ version=$(awk '$1 == "github.com/opencontainers/runc" { print $2 } $1 == "requir
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'tools/runc/go.mod 的 runc 版本非法'
 # 官方 API 摘要与二进制使用同一代理前缀，配置代理即信任其提供的内容。
 metadata=$(curl -fsSL "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/repos/opencontainers/runc/releases/tags/$version") || fail '官方 release 摘要下载失败'
-checksum=$(printf '%s' "$metadata" | jq -er --arg tag "$version" --arg asset "runc.$arch" 'select(.tag_name == $tag) | [.assets[] | select(.name == $asset) | .digest] | select(length == 1) | .[0] | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))') || fail '官方 release 版本或摘要非法'
+checksum=$(cd "$root" && printf '%s' "$metadata" | go run ./scripts/runc-metadata "$version" "runc.$arch") || fail '官方 release 版本或摘要非法'
 checksum=${checksum#sha256:}
 cd "$root"
 [[ ! -L bin && ! -L bin/runc ]] || fail 'bin 和 bin/runc 不能是符号链接'

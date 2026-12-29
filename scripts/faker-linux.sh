@@ -15,7 +15,6 @@ exec docker run --rm -it --privileged --user 0:0 \
     -e "GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX-https://gh-proxy.org/}" \
     "golang:$go_version" bash -c '
 set -euo pipefail
-command -v jq >/dev/null || { apt-get update && apt-get install -y --no-install-recommends jq; }
 bash scripts/download-runc.sh "$(go env GOARCH)"
 exec "$@"
 ' bash "$@"

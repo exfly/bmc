@@ -17,6 +17,7 @@ func TestRuntimeDownloadIsPinnedAndVerified(t *testing.T) {
 	raw, err := os.ReadFile("Dockerfile")
 	require.NoError(t, err)
 	text := string(raw)
+	require.NotContains(t, strings.Fields(text), "jq", "下载 runc 不应额外安装 jq")
 	for _, required := range []string{"ARG GO_VERSION", "golang:${GO_VERSION}-alpine", "rm -rf bin", "bash scripts/download-runc.sh"} {
 		require.Contains(t, text, required, "Dockerfile missing %q", required)
 	}

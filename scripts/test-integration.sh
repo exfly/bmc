@@ -135,11 +135,6 @@ if [[ -z "$BMC_BIN" ]]; then
     for tool in curl sha256sum; do
         command -v "$tool" >/dev/null 2>&1 || { printf '[integration] 缺少依赖：%s\n' "$tool" >&2; exit 1; }
     done
-    if ! command -v jq >/dev/null 2>&1; then
-        [[ "$7" == Darwin ]] || { printf '[integration] 缺少依赖：jq\n' >&2; exit 1; }
-        apt-get update
-        apt-get install -y --no-install-recommends jq
-    fi
     arch=$(go env GOARCH)
     rm -rf bin
     export GITHUB_RELEASE_PROXY_PREFIX

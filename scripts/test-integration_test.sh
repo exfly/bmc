@@ -8,6 +8,9 @@ trap 'rm -rf -- "$work"' EXIT
 repo="$work/repo with spaces"
 mkdir -p "$repo/scripts" "$repo/bin" "$work/tools" "$work/temp" "$work/record"
 cp "$root/scripts/test-integration.sh" "$root/scripts/download-runc.sh" "$repo/scripts/"
+cp -R "$root/scripts/runc-metadata" "$repo/scripts/"
+(cd "$root" && go build -o "$work/runc-metadata" ./scripts/runc-metadata)
+export TEST_METADATA="$work/runc-metadata"
 mkdir -p "$repo/tools/runc"
 printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 printf 'image fixture\n' > "$repo/user image.tar"
@@ -43,6 +46,10 @@ STUB
 cat > "$work/tools/go" <<'STUB'
 #!/bin/bash
 set -eu
+if [[ "$1" == run && "$2" == ./scripts/runc-metadata ]]; then
+    shift 2
+    exec "$TEST_METADATA" "$@"
+fi
 if [[ "$1" == env ]]; then
     case "$2" in
         GOARCH) printf '%s\n' "${TEST_ARCH:-amd64}" ;;
@@ -108,9 +115,7 @@ cat > "$work/tools/apt-get" <<'STUB'
 #!/bin/bash
 set -eu
 printf '%s\n' "$*" >> "$TEST_RECORD/apt-get"
-if [[ "$1" == update ]]; then exit "${TEST_APT_UPDATE_STATUS:-0}"; fi
-[[ "${TEST_APT_INSTALL_STATUS:-0}" == 0 ]] || exit "$TEST_APT_INSTALL_STATUS"
-ln -s "$TEST_JQ" "$TEST_JQ_PATH/jq"
+exit 99
 STUB
 cat > "$work/tools/docker" <<'STUB'
 #!/bin/bash
@@ -266,27 +271,16 @@ for tool in dirname uname id mktemp rm bash; do ln -s "$(command -v "$tool")" "$
 PATH="$work/minimal" run 1
 grep -q go "$work/output"
 
-# 缺少 jq 时只允许 Darwin 的容器自动安装，不能修改 Linux 宿主。
-export TEST_JQ="$(command -v jq)" TEST_JQ_PATH="$work/without-jq"
-mkdir "$TEST_JQ_PATH"
+# Linux 和 Darwin 构建都不依赖 jq，也不安装额外软件包。
+without_jq="$work/without-jq"
+mkdir "$without_jq"
 for tool in dirname uname id mktemp rm bash go cp mkdir curl sha256sum awk cat chmod ln apt-get docker; do
-    ln -s "$(command -v "$tool")" "$TEST_JQ_PATH/$tool"
+    ln -s "$(command -v "$tool")" "$without_jq/$tool"
 done
-PATH="$TEST_JQ_PATH" BMC_BIN= run 1
-grep -Fq '缺少依赖：jq' "$work/output"
-[[ ! -e "$TEST_RECORD/apt-get" ]]
-PATH="$TEST_JQ_PATH" run 0
-[[ ! -e "$TEST_RECORD/apt-get" ]]
-PATH="$TEST_JQ_PATH" TEST_OS=Darwin BMC_BIN= run 0
-printf '%s\n' update 'install -y --no-install-recommends jq' > "$work/expected"
-cmp "$work/expected" "$TEST_RECORD/apt-get"
-rm "$TEST_JQ_PATH/jq" "$TEST_RECORD/apt-get"
-PATH="$TEST_JQ_PATH" TEST_OS=Darwin BMC_BIN= TEST_APT_UPDATE_STATUS=38 run 38
-[[ "$(< "$TEST_RECORD/apt-get")" == update ]]
-rm "$TEST_RECORD/apt-get"
-PATH="$TEST_JQ_PATH" TEST_OS=Darwin BMC_BIN= TEST_APT_INSTALL_STATUS=39 run 39
-cmp "$work/expected" "$TEST_RECORD/apt-get"
-[[ ! -e "$TEST_JQ_PATH/jq" ]]
+for platform in Linux Darwin; do
+    PATH="$without_jq" TEST_OS=$platform BMC_BIN= run 0
+    [[ ! -e "$TEST_RECORD/apt-get" ]]
+done
 
 # Darwin 只读挂载源码及镜像，无镜像构建、Docker socket 或宿主二进制。
 export TEST_OS=Darwin

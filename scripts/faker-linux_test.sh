@@ -11,6 +11,9 @@ mkdir -p "$repo/scripts" "$work/tools" "$work/elsewhere" "$work/record"
 cp "$root/scripts/faker-linux.sh" "$repo/scripts/"
 printf 'module fixture\n\ngo 1.25.0\n' > "$repo/go.mod"
 cp "$root/scripts/download-runc.sh" "$repo/scripts/"
+cp -R "$root/scripts/runc-metadata" "$repo/scripts/"
+(cd "$root" && go build -o "$work/runc-metadata" ./scripts/runc-metadata)
+export TEST_METADATA="$work/runc-metadata"
 mkdir -p "$repo/tools/runc"
 printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 export TEST_RECORD="$work/record" PATH="$work/tools:$PATH"
@@ -42,6 +45,10 @@ printf 'shell\n' > "$TEST_RECORD/command"
 STUB
 cat > "$work/tools/go" <<'STUB'
 #!/bin/bash
+if [[ "$1" == run && "$2" == ./scripts/runc-metadata ]]; then
+    shift 2
+    exec "$TEST_METADATA" "$@"
+fi
 if [[ "$*" == 'env GOARCH' ]]; then
     printf '%s\n' "${TEST_ARCH:-amd64}"
 else
@@ -83,7 +90,16 @@ cat > "$work/tools/probe" <<'STUB'
 printf '%s\0' "$@" > "$TEST_RECORD/command"
 exit "${TEST_COMMAND_STATUS:-0}"
 STUB
+cat > "$work/tools/apt-get" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" > "$TEST_RECORD/apt-get"
+exit 99
+STUB
 chmod +x "$work/tools/"*
+# 下载只使用镜像已有工具，不提供 jq 和包管理器。
+for tool in dirname awk mkdir mktemp rm chmod ln; do
+    ln -s "$(command -v "$tool")" "$work/tools/$tool"
+done
 cd "$work/elsewhere"
 expected=(run --rm -it --privileged --user 0:0
     --mount "type=bind,src=$repo,dst=/src" -w /src
@@ -97,7 +113,8 @@ run() {
     local expected_status=$1 status=0
     shift
     rm -f "$TEST_RECORD/command" "$TEST_RECORD/curl" "$TEST_RECORD/checksum"
-    "$repo/scripts/faker-linux.sh" "$@" > "$work/output" 2>&1 || status=$?
+    PATH="$work/tools" "$repo/scripts/faker-linux.sh" "$@" > "$work/output" 2>&1 || status=$?
+    [[ ! -e "$TEST_RECORD/apt-get" ]]
     if [[ "$status" != "$expected_status" ]]; then
         printf '退出码未保留：预期 %s，实际 %s\n' "$expected_status" "$status" >&2
         /bin/cat "$work/output" >&2
