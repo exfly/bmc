@@ -216,7 +216,11 @@ func TestSpecRejectsUnrepresentableUserIDs(t *testing.T) {
 			t.Parallel()
 			bundle, image := specFixture(t)
 			writeTestFile(t, filepath.Join(bundle, "rootfs/etc/passwd"), []byte(account))
-			require.ErrorContains(t, cmd.WriteSpec(bundle, image, cmd.RunOptions{User: "app"}, nil), "resolve container user")
+			require.ErrorContains(
+				t,
+				cmd.WriteSpec(bundle, image, cmd.RunOptions{User: "app"}, nil),
+				"resolve container user",
+			)
 			require.NoFileExists(t, filepath.Join(bundle, "config.json"))
 		})
 	}

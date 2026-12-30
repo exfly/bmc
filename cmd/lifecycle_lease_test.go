@@ -82,6 +82,7 @@ func TestLifecycleRunReleasesInheritedLeaseAfterWait(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // 扫描并替换进程文件描述符，不能与其他测试并行。
 func TestLifecycleRunReportsLeaseUnlockFailure(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires Linux /proc/self/fd")

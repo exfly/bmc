@@ -66,6 +66,7 @@ func TestRunInvalidDigest(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest,reassign // 正式入口读取进程参数和标准输入输出，测试结束前恢复，不能并行。
 func TestMainSuccess(t *testing.T) {
 	input, err := os.CreateTemp(t.TempDir(), "input")
 	require.NoError(t, err)
