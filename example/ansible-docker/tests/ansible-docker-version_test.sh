@@ -11,8 +11,8 @@ checksums=(
 grep -Fxq "version=$version" "$root/package.sh" || fail '打包版本与官方稳定版不一致'
 for checksum in "${checksums[@]}"; do
     grep -Fq "checksum=$checksum ;;" "$root/package.sh" || fail '打包摘要与官方不一致'
-    grep -Fq "checksum: $checksum" "$root/install.yaml" || fail '安装摘要与官方不一致'
 done
+! grep -Eq 'checksum:|docker_platform\.checksum|sha256sum -c|SHA256SUMS' "$root/install.yaml" || fail '安装阶段仍重复校验制品摘要'
 for file in install.yaml ci.sh; do
     grep -Fq "docker-offline-$version-" "$root/$file" || fail "$file 离线包版本不一致"
 done

@@ -4,7 +4,7 @@ bmc 运行 Ansible runtime，再经 SSH 安装 Docker。支持 Rocky Linux 10 �
 
 Docker 固定为 29.10.2。2026-12-30 检查时，这是[官方最新稳定版](https://docs.docker.com/engine/release-notes/29/#29102)，发布于 2026-12-10。只安装 `docker.service`，由 dockerd 启动 containerd，使用默认 Unix socket。不会创建 `containerd.service` 或 `docker.socket`，也不会把 SSH 用户加入 docker 组。
 
-静态包及 SHA256 来自 Docker 官方 HTTPS 目录，打包和安装使用相同的固定摘要：
+静态包及 SHA256 来自 Docker 官方 HTTPS 目录，打包时使用以下固定摘要：
 
 | 架构 | 官方静态包 | SHA256（[x86_64](https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz.sha256)、[aarch64](https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz.sha256)） |
 | --- | --- | --- |
@@ -35,6 +35,10 @@ Docker 的 nftables 后端不会自动开启 IP forwarding。本示例把 IPv4 �
 安装不会修改已有 FORWARD 策略或清空规则。发现 iptables/ip6tables（包括 legacy）的 `DOCKER-USER` 自定义规则时，停止安装，要求管理员先迁移到独立 nft forward 链；空链和无条件 `RETURN` 不阻止安装。发现 FORWARD DROP/REJECT，或 nftables forward 链默认策略为 drop 时，也会停止。其他条件规则、跳转链仍可能拦截容器流量，需要结合主机规则排查。
 
 `ci.sh` 保留第二遍 `changed=0`、Docker MainPID 和 boot ID 检查，随后检查 Docker 的 IPv4/IPv6 `docker-bridges` 表。网络测试只复用已有离线 runtime，在临时自定义 bridge 上启动 HTTP 服务，由客户端解析服务名、访问服务并检查响应。服务端把 HTTP 端口发布到 VM 的 `127.0.0.1`，由 Docker 动态分配宿主端口，再从 VM 内访问并检查响应。测试使用 VM 和 runtime 已有的 Python3，不拉取镜像，不访问公网端点。成功或失败都会清理测试容器和 network；验收或清理失败返回非零。
+
+`package.sh` 校验 Docker 固定 SHA-256、Rocky 公钥摘要和 RPM 签名，生成 `SHA256SUMS`，并在发布前重新展开最终 Docker、Rocky 归档检查摘要；发布的 `rocky-deps/` 目录也会检查。检查失败时保留原有产物。
+
+安装阶段不再重复检查制品 SHA-256 或固定摘要，无法通过这类检查发现打包后的损坏或篡改。请使用本次打包成功的完整产物，妥善保护保存和传输过程。安装仍保留 RPM 签名和 DNF GPG 检查、架构/路径/内核保护，以及 `managed.sha256`、`pending.sha256` 的接管保护。Ansible `copy` 仍按内容比较，归档材料目录仍按上传内容隔离，保证重复安装的幂等性。
 
 ## 使用方法
 

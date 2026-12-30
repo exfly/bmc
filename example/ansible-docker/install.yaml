@@ -10,11 +10,9 @@
       x86_64:
         arch: amd64
         machine: 3e00
-        checksum: 6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
       aarch64:
         arch: arm64
         machine: b700
-        checksum: 99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
     docker_platform: "{{ docker_platforms[ansible_facts.architecture] }}"
     docker_binaries:
       - containerd
@@ -213,16 +211,6 @@
         remote_src: true
         owner: root
         group: root
-
-    - name: 检查公共 Docker 材料摘要
-      ansible.builtin.shell: |
-        set -euo pipefail
-        sha256sum -c SHA256SUMS
-        echo '{{ docker_platform.checksum }}  docker-29.10.2.tgz' | sha256sum -c -
-      args:
-        chdir: "{{ docker_payload }}"
-        executable: /bin/bash
-      changed_when: false
 
     - name: 展开已校验的 Docker 原始静态包
       ansible.builtin.unarchive:

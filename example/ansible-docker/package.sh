@@ -198,6 +198,20 @@ package_docker() {
     tar -czf "$staging/docker-offline-$version-$arch.tar.gz" -C "$work/bundle" .
 }
 
+verify_packages() {
+    log '校验最终待发布归档'
+    local directory
+    for directory in docker rocky; do mkdir "$work/verify-$directory"; done
+    tar -xzf "$staging/docker-offline-$version-$arch.tar.gz" -C "$work/verify-docker" || fail 'Docker 最终归档校验失败'
+    (cd "$work/verify-docker"; shasum -a 256 -c SHA256SUMS &&
+        printf '%s  %s\n' "$checksum" "docker-$version.tgz" | shasum -a 256 -c -) || fail 'Docker 最终归档校验失败'
+    tar -xzf "$staging/rocky-deps-10-$arch.tar.gz" -C "$work/verify-rocky" || fail 'Rocky 最终归档校验失败'
+    for directory in "$work/verify-rocky" "$staging/rocky-deps"; do
+        (cd "$directory"; shasum -a 256 -c SHA256SUMS &&
+            printf '%s  %s\n' "$key_checksum" RPM-GPG-KEY-Rocky-10 | shasum -a 256 -c -) || fail 'Rocky 最终产物校验失败'
+    done
+}
+
 main() {
     check_prerequisites "$@"
     work=$(mktemp -d "$root/artifacts/.ansible-docker.XXXXXX")
@@ -228,6 +242,7 @@ main() {
     prepare_rpms
     build_runtime
     package_docker
+    verify_packages
     # 所有检查通过才替换；发布中途失败时还原已经替换的材料。
     check_prerequisites
     publishing=true

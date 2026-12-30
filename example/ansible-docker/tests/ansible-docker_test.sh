@@ -86,6 +86,21 @@ if [[ ( "$2" == */previous/${PUBLISH_PRODUCT:-rocky-deps} && "${SIGNAL_AT:-}" ==
     kill -s "$PUBLISH_SIGNAL" "$PPID"
 fi
 SH
+cat > "$work/bin/tar" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+/usr/bin/tar "$@"
+if [[ "$1" == -czf && "$2" == */ready/${TAMPER_ARCHIVE:-none} ]]; then
+    directory=$(mktemp -d)
+    /usr/bin/tar -xzf "$2" -C "$directory"
+    printf corrupt >> "$directory/$TAMPER_MEMBER"
+    if [[ "${REHASH:-0}" == 1 ]]; then
+        (cd "$directory"; shasum -a 256 "$TAMPER_MEMBER" > SHA256SUMS)
+    fi
+    /usr/bin/tar -czf "$2" -C "$directory" .
+    rm -rf "$directory"
+fi
+SH
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" FIXTURE="$work/docker.tgz" RECORD="$work/commands"
 export ELF="$work/elf" CONTAINER_SCRIPT="$work/container.sh" SAVE_FIXTURE="$work/save"
@@ -168,6 +183,20 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     rm "$ubuntu"
     ! grep -Fq policycoreutils-python-utils "$CONTAINER_SCRIPT" || fail '仍下载纯标签依赖'
     before=$(find "$artifacts" -type f -exec cksum {} \; | sort)
+    for TAMPER_ARCHIVE in "docker-offline-29.10.2-$ARCH.tar.gz" "rocky-deps-10-$ARCH.tar.gz"; do
+        export TAMPER_ARCHIVE
+        case "$TAMPER_ARCHIVE" in
+            docker-*) members='docker.service daemon.json docker-29.10.2.tgz' ;;
+            rocky-*) members="RPM-GPG-KEY-Rocky-10 kernel-version packages.txt repodata/repomd.xml rpms/nftables-fixture.$RPM_ARCH.rpm" ;;
+        esac
+        for TAMPER_MEMBER in $members; do
+            TAMPER_MEMBER="$TAMPER_MEMBER" reject '校验失败'
+            [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail '最终归档校验失败破坏旧材料'
+        done
+        case "$TAMPER_ARCHIVE" in docker-*) TAMPER_MEMBER=docker-29.10.2.tgz ;; rocky-*) TAMPER_MEMBER=RPM-GPG-KEY-Rocky-10 ;; esac
+        REHASH=1 TAMPER_MEMBER="$TAMPER_MEMBER" reject '校验失败'
+    done
+    unset TAMPER_ARCHIVE
     for setting in BUILD_FAIL RPM_FAIL RUNTIME_BUILD_FAIL SAVE_FAIL DOWNLOAD_FAIL PUBLISH_FAIL; do
         export "$setting=1"
         reject '失败'
@@ -266,7 +295,6 @@ cat > "$work/facts.yaml" <<'YAML'
         that:
           - docker_arch == expected_arch
           - docker_platforms[target_arch].machine == expected_machine
-          - docker_platforms[target_arch].checksum == expected_checksum
     - ansible.builtin.copy:
         content: "{{ ((lookup('file', source_playbook | dirname ~ '/tasks/rocky-dependencies.yaml') | from_yaml) | selectattr('name', 'equalto', '上传 Rocky 独立离线归档') | first)['ansible.builtin.copy'].src }}"
         dest: "{{ fixture }}/rocky.raw"
@@ -301,13 +329,13 @@ YAML
 for pair in 'x86_64 amd64' 'aarch64 arm64' 's390x unsupported'; do
     read -r target_arch expected_arch <<< "$pair"
     case "$target_arch" in
-        x86_64) expected_machine=3e00; expected_checksum=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 ;;
-        *) expected_machine=b700; expected_checksum=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f ;;
+        x86_64) expected_machine=3e00 ;;
+        *) expected_machine=b700 ;;
     esac
     if ANSIBLE_LOCAL_TEMP="$work/ansible-local" ansible-playbook -i localhost, "$work/facts.yaml" \
         -e "source_playbook=$root/example/ansible-docker/install.yaml" -e "fixture=$work" \
         -e "target_arch=$target_arch" -e "expected_arch=$expected_arch" \
-        -e "expected_machine=$expected_machine" -e "expected_checksum=$expected_checksum" \
+        -e "expected_machine=$expected_machine" \
         -e 'ansible_python_interpreter={{ ansible_playbook_python }}' > "$work/facts.log" 2>&1; then
         [[ "$expected_arch" != unsupported ]] || fail '接受了不支持的目标架构'
     else
