@@ -82,6 +82,48 @@ func TestLifecycleRunReleasesInheritedLeaseAfterWait(t *testing.T) {
 	}
 }
 
+func TestLifecycleRunReportsLeaseUnlockFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux /proc/self/fd")
+	}
+	// 此测试只在 Linux 执行；O_PATH 描述符有效，但不允许 flock。
+	const linuxOPath = 0x200000
+	reader, err := os.OpenFile(t.TempDir(), linuxOPath, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	unlockErr := unix.Flock(int(reader.Fd()), unix.LOCK_UN)
+	require.Error(t, unlockErr)
+	bin := fixedRuntime(t, "touch init.pid\nexit 7\n")
+	command := cmd.NewRunCommand(cmd.RunDependencies{
+		Platform: "linux",
+		Runtime: func(bundle string) (string, error) {
+			entries, readErr := os.ReadDir("/proc/self/fd")
+			require.NoError(t, readErr)
+			for _, entry := range entries {
+				target, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+				if linkErr != nil || target != filepath.Join(bundle, ".lease") {
+					continue
+				}
+				fd, parseErr := strconv.Atoi(entry.Name())
+				require.NoError(t, parseErr)
+				// 用不能 flock 的有效描述符模拟解锁失败，避免关闭后被复用的裸 fd。
+				require.NoError(t, unix.Dup2(int(reader.Fd()), fd))
+				unix.CloseOnExec(fd)
+				return bin, nil
+			}
+			t.Fatal("run lease was not opened")
+			return "", nil
+		},
+	})
+	require.NoError(t, command.Flags().Set("data-root", testDataRoot(t)))
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{dockerArchive(t, `{"Cmd":["/bin/echo"]}`)})
+	err = command.Execute()
+	require.ErrorIs(t, err, unlockErr)
+	require.Equal(t, 7, cmd.ExitCode(err), "%v", err)
+}
+
 func inheritRunLease(t *testing.T, bundle string) {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")

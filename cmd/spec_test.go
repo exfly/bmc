@@ -209,6 +209,19 @@ func TestSpecUserResolution(t *testing.T) {
 	}
 }
 
+func TestSpecRejectsUnrepresentableUserIDs(t *testing.T) {
+	t.Parallel()
+	for _, account := range []string{"app:x:4294967296:43:app:/home/app:/bin/sh\n", "app:x:42:4294967296:app:/home/app:/bin/sh\n"} {
+		t.Run(account, func(t *testing.T) {
+			t.Parallel()
+			bundle, image := specFixture(t)
+			writeTestFile(t, filepath.Join(bundle, "rootfs/etc/passwd"), []byte(account))
+			require.ErrorContains(t, cmd.WriteSpec(bundle, image, cmd.RunOptions{User: "app"}, nil), "resolve container user")
+			require.NoFileExists(t, filepath.Join(bundle, "config.json"))
+		})
+	}
+}
+
 func TestSpecContainerAbsoluteLinks(t *testing.T) {
 	t.Parallel()
 
