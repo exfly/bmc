@@ -324,10 +324,29 @@ cache_input() {
 }
 
 cache_manifest() {
-    local base=$1 item
-    while IFS= read -r -d '' item; do
-        printf '%s\0' "${item#"$base/"}"
-        if [[ -d "$item" ]]; then printf 'directory\n'; else shasum -a 256 < "$item" || return 1; fi
+    local base=$1 item sums sum i
+    local -a items files
+    while :; do
+        items=() files=()
+        for ((i=0; i<64; i++)); do
+            IFS= read -r -d '' item || break
+            items+=("$item")
+            if [[ ! -d "$item" ]]; then files+=("$item"); fi
+        done
+        [[ ${#items[@]} -gt 0 ]] || break
+        sums=
+        if [[ ${#files[@]} -gt 0 ]]; then sums=$(shasum -a 256 -- "${files[@]}") || return 1; fi
+        for item in "${items[@]}"; do
+            printf '%s\0' "${item#"$base/"}"
+            if [[ -d "$item" ]]; then
+                printf 'directory\n'
+            else
+                IFS= read -r sum || return 1
+                # shasum 对含换行或反斜杠的文件名加前导反斜杠；只取摘要，不解析文件名。
+                sum=${sum#\\}
+                printf '%s  -\n' "${sum%% *}"
+            fi
+        done <<< "$sums"
     done < <(find "$base" -mindepth 1 -print0 | LC_ALL=C sort -z)
 }
 
