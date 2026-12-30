@@ -20,6 +20,9 @@ check_prerequisites() {
             checksum=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2 ;;
         *) fail '不支持的宿主架构' ;;
     esac
+    if [[ -n "${ROCKY_KERNEL_VERSION:-}" ]]; then
+        [[ "$ROCKY_KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(\.[0-9]+)*\.el10(_[0-9]+)?\.$rpm_arch$ ]] || fail "Rocky 目标内核版本或架构非法：$ROCKY_KERNEL_VERSION"
+    fi
     for tool in docker curl shasum tar od plutil; do command -v "$tool" > /dev/null || fail "缺少工具：$tool"; done
     docker info > /dev/null || fail 'Docker daemon 不可用'
     docker buildx version > /dev/null || fail '缺少 Docker Buildx'
@@ -54,9 +57,13 @@ prepare_rpms() {
     log "准备 Rocky 10 RPM arch=$arch"
     deps="$staging/rocky-deps"
     mkdir -p "$deps/rpms"
-    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i ${DOCKER_REGISTRY:-docker.1ms.run}/library/rockylinux:10.3 bash -s -- "$rpm_arch" <<'SH' || fail 'Rocky RPM 准备失败'
+    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i ${DOCKER_REGISTRY:-docker.1ms.run}/library/rockylinux:10.3 bash -s -- "$rpm_arch" "${ROCKY_KERNEL_VERSION:-}" <<'SH' || fail 'Rocky RPM 准备失败'
 set -euo pipefail
 arch=$1
+target_kernel=${2:-}
+if [[ -n "$target_kernel" ]]; then
+    [[ "$target_kernel" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(\.[0-9]+)*\.el10(_[0-9]+)?\.$arch$ ]] || { echo "Rocky 目标内核版本或架构非法：$target_kernel" >&2; exit 1; }
+fi
 releasever=$(rpm -q --qf '%{VERSION}' rocky-release)
 [[ "$releasever" =~ ^10\.[0-9]+$ ]] || { echo "Rocky 10 版本非法：$releasever" >&2; exit 1; }
 echo "准备 Rocky $releasever RPM 源 arch=$arch"
@@ -74,17 +81,31 @@ sslverify=1
 EOF
 done
 dnf --setopt=install_weak_deps=False -y install dnf-plugins-core createrepo_c
-kernel=$(dnf -q repoquery --arch="$arch" --latest-limit=1 --qf '%{version}-%{release}.%{arch}' kernel-modules-extra)
-[[ "$kernel" =~ ^[0-9][a-zA-Z0-9._+-]+$ ]] || { echo '无法选择唯一的 Rocky 内核模块版本' >&2; exit 1; }
+kernel=$target_kernel
+if [[ -z "$kernel" ]]; then
+    kernel=$(dnf -q repoquery --arch="$arch" --latest-limit=1 --qf '%{version}-%{release}.%{arch}' kernel-modules-extra)
+fi
+[[ "$kernel" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(\.[0-9]+)*\.el10(_[0-9]+)?\.$arch$ ]] || { echo '无法选择唯一的 Rocky 内核模块版本或架构非法' >&2; exit 1; }
+echo "准备 Rocky 内核模块 kernel=$kernel arch=$arch"
 dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir=/out/rpms \
-    iptables-nft nftables iproute kmod policycoreutils-python-utils "kernel-modules-extra-$kernel"
+    iptables-nft nftables iproute kmod
+if ! dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir=/out/rpms "kernel-modules-extra-$kernel"; then
+    [[ -n "$target_kernel" ]] || { echo "Rocky 内核模块下载失败：$kernel" >&2; exit 1; }
+    echo "仓库无法下载目标内核模块，尝试 Rocky 官方精确版本文件：$kernel"
+    # 旧版模块可能仍在官方目录中，但已不在仓库元数据中；目标须已安装同版 core 包。
+    for package in kernel-modules kernel-modules-extra; do
+        file="/out/rpms/$package-$kernel.rpm"
+        curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 240 --retry 2 \
+            --output "$file" "https://dl.rockylinux.org/pub/rocky/$releasever/BaseOS/$arch/os/Packages/k/$package-$kernel.rpm"
+        [[ "$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "$file")" == "$package-$kernel" ]] || { echo "官方 RPM 版本不匹配：$file" >&2; exit 1; }
+    done
+fi
 cp /etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10 /out/
 for rpm in /out/rpms/*.rpm; do
     signature=$(LC_ALL=C rpmkeys --checksig "$rpm")
     [[ "$signature" == *': digests signatures OK' ]] || { echo "RPM 签名检查失败：$rpm" >&2; exit 1; }
 done
 printf '%s\n' "$kernel" > /out/kernel-version
-printf 'rocky=%s\narch=%s\n' "$releasever" "$arch" > /out/metadata
 rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' /out/rpms/*.rpm | sort > /out/packages.txt
 createrepo_c /out
 SH
@@ -96,7 +117,7 @@ SH
         [[ -f "$rpm" && ! -L "$rpm" ]] || fail 'RPM 必须是普通文件'
         case "$rpm" in *."$rpm_arch".rpm|*.noarch.rpm) ;; *) fail "RPM 架构错误：$rpm" ;; esac
     done
-    for file in kernel-version metadata packages.txt repodata/repomd.xml; do
+    for file in kernel-version packages.txt repodata/repomd.xml; do
         [[ -s "$deps/$file" && ! -L "$deps/$file" ]] || fail "RPM 材料缺失：$file"
     done
 }
@@ -146,8 +167,7 @@ package_docker() {
     cp "$root/files/docker.service" "$root/files/daemon.json" "$work/bundle/"
     cp "$deps/"{RPM-GPG-KEY-Rocky-10,kernel-version,packages.txt} "$work/bundle/"
     cp -R "$deps/rpms" "$deps/repodata" "$work/bundle/"
-    printf 'version=%s\narch=%s\nos=rocky\nos_major=10\n' "$version" "$arch" > "$work/bundle/metadata"
-    (cd "$work/bundle"; shasum -a 256 "$archive" docker.service daemon.json metadata RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms/*.rpm repodata/* > SHA256SUMS)
+    (cd "$work/bundle"; shasum -a 256 "$archive" docker.service daemon.json RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms/*.rpm repodata/* > SHA256SUMS)
     tar -czf "$staging/docker-offline-$version-$arch.tar.gz" -C "$work/bundle" .
 }
 

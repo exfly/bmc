@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd -P)
-bash "$root/scripts/ansible-docker-rpm_test.sh"
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+bash "$root/example/ansible-docker/tests/ansible-docker-rpm_test.sh"
+bash "$root/example/ansible-docker/tests/ansible-docker-kernel_test.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -37,6 +38,7 @@ case "$1 ${2:-}" in
     'run --rm')
         [[ "${RPM_FAIL:-0}" == 0 ]] || exit 23
         [[ "$*" == *"--platform linux/$ARCH"* && "$*" == *'rockylinux:10.3'* ]] || exit 92
+        [[ "${!#}" == "${ROCKY_KERNEL_VERSION:-}" ]] || { echo '容器未收到目标内核' >&2; exit 94; }
         while [[ "$1" != --volume ]]; do shift; done
         dest=${2%:/out}; mkdir -p "$dest/rpms"
         cat > "$CONTAINER_SCRIPT"
@@ -48,7 +50,6 @@ case "$1 ${2:-}" in
         done
         [[ "${RPM_BAD:-0}" == 0 ]] || printf wrong > "$dest/rpms/wrong.other.rpm"
         printf '6.12.0-fixture.%s\n' "$RPM_ARCH" > "$dest/kernel-version"
-        printf 'rocky=10.3\narch=%s\n' "$RPM_ARCH" > "$dest/metadata"
         printf 'fixture\n' > "$dest/packages.txt"
         mkdir "$dest/repodata"; printf fixture > "$dest/repodata/repomd.xml" ;;
     'build --platform') [[ "${RUNTIME_BUILD_FAIL:-0}" == 0 ]] || exit 24 ;;
@@ -110,7 +111,14 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     rm -rf "$artifacts"
     output="$artifacts/docker-offline-29.9.3-$ARCH.tar.gz"
     : > "$RECORD"
-    run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '空 artifacts 应当完成全部准备，且不连接 Lima'; }
+    ROCKY_KERNEL_VERSION="6.12.0-264.16.1.el10_3.$RPM_ARCH" run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '空 artifacts 应当完成全部准备，且不连接 Lima'; }
+    for invalid in latest '6.12.0-264.16.1.el10_3.other' '../bad'; do
+        : > "$RECORD"
+        ROCKY_KERNEL_VERSION="$invalid" reject '内核版本或架构非法'
+        [[ ! -s "$RECORD" ]] || fail '非法目标内核仍然调用构建或下载'
+    done
+    : > "$RECORD"
+    run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '无目标时默认打包失败'; }
     for file in "bmc-$ARCH" "ansible-runtime-$ARCH.tar" "rocky-deps/RPM-GPG-KEY-Rocky-10" "rocky-deps/kernel-version"; do
         [[ -f "$artifacts/$file" ]] || fail "缺少 $file"
     done
@@ -124,11 +132,21 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     mkdir "$work/$HOST_ARCH"
     tar -xzf "$output" -C "$work/$HOST_ARCH"
     tar -tvzf "$output" | grep -Eq '^drwx------ .* \./$' || fail '归档根目录必须为 0700'
-    for member in docker-29.9.3.tgz docker.service daemon.json metadata SHA256SUMS RPM-GPG-KEY-Rocky-10 kernel-version repodata/repomd.xml "rpms/iptables-nft-fixture.$RPM_ARCH.rpm"; do
+    for member in docker-29.9.3.tgz docker.service daemon.json SHA256SUMS RPM-GPG-KEY-Rocky-10 kernel-version packages.txt repodata/repomd.xml "rpms/iptables-nft-fixture.$RPM_ARCH.rpm"; do
         [[ -f "$work/$HOST_ARCH/$member" ]] || fail "归档缺少 $member"
+        [[ "$member" == SHA256SUMS ]] || grep -Fq "  $member" "$work/$HOST_ARCH/SHA256SUMS" || fail "摘要缺少 $member"
     done
     (cd "$work/$HOST_ARCH"; shasum -a 256 -c SHA256SUMS) > /dev/null
-    grep -Fxq "arch=$ARCH" "$work/$HOST_ARCH/metadata"
+    [[ $(find "$artifacts" -maxdepth 1 -name 'docker-offline-*.tar.gz' | wc -l | tr -d ' ') == 1 ]] || fail '每架构应只生成一个 Docker 离线归档'
+    [[ ! -e "$work/$HOST_ARCH/metadata" && ! -e "$artifacts/rocky-deps/metadata" ]] || fail '仍生成 metadata'
+    ! grep -Fq metadata "$work/$HOST_ARCH/SHA256SUMS" || fail '摘要仍包含 metadata'
+    [[ $(grep -c '^https://' "$RECORD") == 1 ]] || fail 'Docker 原始包重复下载'
+    ubuntu="$artifacts/docker-offline-29.9.3-ubuntu-26.04-$ARCH.tar.gz"
+    printf historical > "$ubuntu"
+    run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '有历史 Ubuntu 包时打包失败'; }
+    [[ $(< "$ubuntu") == historical ]] || fail '修改了历史 Ubuntu 归档'
+    rm "$ubuntu"
+    ! grep -Fq policycoreutils-python-utils "$CONTAINER_SCRIPT" || fail '仍下载纯标签依赖'
     before=$(find "$artifacts" -type f -exec cksum {} \; | sort)
     for setting in BUILD_FAIL RPM_FAIL RUNTIME_BUILD_FAIL SAVE_FAIL DOWNLOAD_FAIL PUBLISH_FAIL; do
         export "$setting=1"
@@ -260,7 +278,7 @@ done
 playbook="$root/example/ansible-docker/install.yaml"
 ! grep -Fq docker_bundle "$playbook" || fail '仍允许传入离线路径'
 ! grep -Eq 'get_url:|ansible.builtin.(uri|get_url|pip):|https?://' "$playbook"
-for required in 'backup: true' 'docker_payload: "{{ docker_stage }}/payload-{{ docker_uploaded.checksum }}"' 'test -r /sys/fs/cgroup/cgroup.controllers' 'export PATH="{{ docker_payload }}/docker:$PATH"' 'rpmkeys --import RPM-GPG-KEY-Rocky-10' 'validate: /usr/bin/env PATH=' '--validate' 'ansible_connection' 'localpkg_gpgcheck=1' '--disablerepo=*' '--noplugins' 'restorecon -RF "$database"' '/usr/lib/sysimage/rpm/ansible-docker-check.XXXXXX' 'semanage' 'ansible.builtin.meta: flush_handlers' 'file://' 'kernel-version'; do
+for required in 'backup: true' 'docker_payload: "{{ docker_stage }}/payload-{{ docker_uploaded.checksum }}"' 'test -r /sys/fs/cgroup/cgroup.controllers' 'export PATH="{{ docker_payload }}/docker:$PATH"' 'rpmkeys --import RPM-GPG-KEY-Rocky-10' 'validate: /usr/bin/env PATH=' '--validate' 'ansible_connection' 'localpkg_gpgcheck=1' '--disablerepo=*' '--noplugins' '/usr/lib/sysimage/rpm/ansible-docker-check.XXXXXX' 'ansible.builtin.meta: flush_handlers' 'file://' 'kernel-version'; do
     grep -Fq -- "$required" "$playbook" || fail "缺少离线安装约束 $required"
 done
 ! grep -Eq 'install rpms/\*|map\(attribute=.path.\)' "$playbook" || fail '不能强制安装全量基础库'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd -P)
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -8,7 +8,7 @@ command -v ansible-playbook >/dev/null || fail '需要 ansible-playbook'
 command -v sha256sum >/dev/null || fail '需要 sha256sum'
 mkdir -p "$work/tools" "$work/installed" "$work/units" "$work/vendor-units" "$work/legacy-units" "$work/stage" "$work/payload/docker"
 printf memory > "$work/controllers"
-for tool in rpmkeys dnf semanage restorecon ip mount rpm; do
+for tool in rpmkeys dnf getenforce setenforce modprobe ip mount rpm; do
     printf '#!/bin/sh\nexit 0\n' > "$work/tools/$tool"
 done
 cat > "$work/tools/systemctl" <<'SH'
@@ -45,7 +45,9 @@ cat > "$work/render.yaml" <<'YAML'
     docker_binaries: [containerd, docker]
     docker_stage: "{{ fixture }}/stage"
     docker_payload: "{{ fixture }}/payload"
-    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod, policycoreutils-python-utils]
+    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod]
+    ansible_facts:
+      distribution: "{{ distribution | default('Rocky') }}"
     docker_kernel: {stdout_lines: []}
     scripts:
       检查离线模块与目标内核匹配: kernel
@@ -53,11 +55,10 @@ cat > "$work/render.yaml" <<'YAML'
       检查内核、磁盘、工具和现有安装冲突: check
       在写入前记录本次获准管理的文件摘要: prepare
       记录本示例管理的文件摘要: commit
-      为自定义数据目录设置与默认目录相同的 SELinux 规则: selinux
   tasks:
     - name: 渲染待测 shell
       ansible.builtin.copy:
-        content: "{{ item['ansible.builtin.shell'] | replace('/usr/local/bin/', fixture ~ '/installed/') | replace('/etc/systemd/system/', fixture ~ '/units/') | replace('/usr/lib/systemd/system/', fixture ~ '/vendor-units/') | replace('/lib/systemd/system/', fixture ~ '/legacy-units/') | replace('/sys/fs/cgroup/cgroup.controllers', fixture ~ '/controllers') }}"
+        content: "{{ item['ansible.builtin.shell'] | replace('/usr/local/bin/', fixture ~ '/installed/') | replace('/etc/systemd/system/', fixture ~ '/units/') | replace('/usr/lib/systemd/system/', fixture ~ '/vendor-units/') | replace('/lib/systemd/system/', fixture ~ '/legacy-units/') | replace('/sys/fs/cgroup/cgroup.controllers', fixture ~ '/controllers') | replace('/data/docker', fixture ~ '/data') | replace('/var/lib/docker', fixture ~ '/old-data') }}"
         dest: "{{ fixture }}/{{ scripts[item.name] }}.raw"
       loop: "{{ source.pre_tasks + source.tasks }}"
       loop_control:
@@ -120,6 +121,19 @@ conflicts() {
 }
 release v1
 accept '首次安装前检查通过'
+mv "$work/tools/ip" "$work/tools/ip.saved"
+reject '缺少共用工具 ip'
+grep -Fq '缺少工具：ip' "$work/check.log" || fail '工具缺失没有明确错误'
+mv "$work/tools/ip.saved" "$work/tools/ip"
+for directory in data old-data; do
+    mkdir "$work/$directory"
+    printf untouched > "$work/$directory/sentinel"
+    reject "归属不明的非空 $directory 数据目录"
+    grep -Fq '归属不明的非空 Docker 数据目录' "$work/check.log" || fail '未知数据目录没有明确错误'
+    [[ $(< "$work/$directory/sentinel") == untouched ]] || fail '已有 Docker 数据被修改'
+    rm "$work/$directory/sentinel"
+    accept "空的 $directory 数据目录允许安装"
+done
 conflicts '首次安装前'
 printf external > "$work/installed/docker"
 reject '不可执行的外部同名文件'
@@ -167,18 +181,10 @@ reject '提交后不再接受旧版本摘要'
 cp "$work/payload/docker/docker" "$work/installed/docker"
 rm "$work/installed/containerd"
 reject '已提交文件丢失'
-printf '/data/docker = /var/lib/docker\n' > "$work/contexts"
-printf 'unrelated-context-%s\n' {1..10000} >> "$work/contexts"
-cat > "$work/tools/semanage" <<'SH'
-#!/bin/sh
-if [ "$2" = -l ]; then cat "$FIXTURE/contexts"; else exit 1; fi
-SH
-if ! run_shell "$work/stage" selinux; then fail '已有 SELinux 规则在大量输出开头时不应重复添加'; fi
-printf 'PASS: 大量 SELinux 规则中已有映射不重复添加\n'
 # 仅检查命令，不安装 RPM；模块缺失时必须先比较目标内核。
 printf '#!/bin/sh\nexit "${MODULE_STATUS:-0}"\n' > "$work/tools/modprobe"
 printf '#!/bin/sh\nprintf "%%s\\n" "${TARGET_KERNEL:-6.12.0-fixture.aarch64}"\n' > "$work/tools/uname"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$FIXTURE/dnf-command"\n' > "$work/tools/dnf"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$FIXTURE/dnf-command"\nprintf "%%s\\n" "${TRANSACTION:-Nothing to do.}"\nexit "${DNF_STATUS:-0}"\n' > "$work/tools/dnf"
 chmod +x "$work/tools/"{modprobe,uname,dnf}
 printf '6.12.0-fixture.aarch64\n' > "$work/payload/kernel-version"
 [[ -f "$work/kernel.sh" ]] || fail '缺少安装前内核匹配检查'
@@ -189,6 +195,47 @@ if MODULE_STATUS=1 TARGET_KERNEL=6.12.0-other.aarch64 run_shell "$work/payload" 
 grep -q '内核.*不匹配' "$work/kernel.log" || fail '没有明确报告内核不匹配'
 TARGET_KERNEL=6.12.0-other.aarch64 run_shell "$work/payload" kernel > /dev/null || fail '已有模块无需安装内核包'
 run_shell "$work/payload" dependencies
-grep -Fq 'install iptables-nft nftables iproute kmod policycoreutils-python-utils' "$work/dnf-command" || fail '本地事务没有只请求明确根包'
+grep -Fq 'install iptables-nft nftables iproute kmod' "$work/dnf-command" || fail '本地事务没有只请求明确根包'
 ! grep -Fq '.rpm' "$work/dnf-command" || fail '本地事务强制安装了基础库 RPM'
+for transaction in $'Removing:\n old-package aarch64 1 offline 1M' $'Downgrading:\n base-package aarch64 1 offline 1M' $'Installing:\n kernel-core aarch64 9 offline 1M' $'Upgrading:\n kernel-modules-extra aarch64 9 offline 1M' $'Installing:\n new-package aarch64 1 offline 1M\n     replacing old-package.aarch64 1'; do
+    if TRANSACTION="$transaction" run_shell "$work/payload" dependencies > "$work/dependencies.log" 2>&1; then fail "接受危险包事务 $transaction"; fi
+    grep -Fq '拒绝' "$work/dependencies.log" || fail '没有说明拒绝危险包事务'
+done
+if DNF_STATUS=1 run_shell "$work/payload" dependencies > "$work/dependencies.log" 2>&1; then fail '忽略 DNF 事务错误'; fi
+TRANSACTION=$'Installing:\n kernel-modules aarch64 6.12.0-264.16.1.el10_3 offline 1M\n kernel-modules-extra aarch64 6.12.0-264.16.1.el10_3 offline 1M' TARGET_KERNEL=6.12.0-264.16.1.el10_3.aarch64 run_shell "$work/payload" dependencies > "$work/dependencies.log" 2>&1 || fail '当前内核的 modules 和 extra 应允许一起安装'
+for package in kernel-modules kernel-modules-extra; do
+    TRANSACTION=$(printf 'Installing:\n %s aarch64 6.12.0-fixture offline 1M\n' "$package") run_shell "$work/payload" dependencies > "$work/dependencies.log" 2>&1 || fail "匹配内核的 $package 安装应允许"
+    for transaction in "$(printf 'Installing:\n %s aarch64 6.12.0-other offline 1M\n' "$package")" "$(printf 'Installing:\n %s x86_64 6.12.0-fixture offline 1M\n' "$package")" "$(printf 'Upgrading:\n %s aarch64 6.12.0-fixture offline 1M\n' "$package")"; do
+        if TRANSACTION="$transaction" run_shell "$work/payload" dependencies > "$work/dependencies.log" 2>&1; then fail "接受错误版本、架构或升级事务 $transaction"; fi
+        grep -Fq '拒绝' "$work/dependencies.log" || fail '没有说明拒绝模块事务'
+    done
+done
+for package in kernel kernel-core kernel-modules-core; do
+    for action in Installing Upgrading Removing Downgrading; do
+        transaction=$(printf '%s:\n %s aarch64 6.12.0-fixture offline 1M\n' "$action" "$package")
+        if TRANSACTION="$transaction" run_shell "$work/payload" dependencies > "$work/dependencies.log" 2>&1; then fail "接受核心包事务 $transaction"; fi
+        grep -Fq '拒绝' "$work/dependencies.log" || fail '没有说明拒绝核心包事务'
+    done
+done
+install_all
+cat > "$work/tools/dpkg-query" <<'SH'
+#!/bin/sh
+if [ -f "$FIXTURE/packages" ]; then
+    while IFS= read -r package; do printf '%s %s\n' "${PACKAGE_STATE:-installed}" "$package"; done < "$FIXTURE/packages"
+fi
+SH
+for tool in rpm rpmkeys dnf getenforce setenforce; do
+    printf '#!/bin/sh\nprintf "Ubuntu 禁止执行发行版专属命令\\n" >&2\nexit 99\n' > "$work/tools/$tool"
+done
+chmod +x "$work/tools/"*
+ANSIBLE_LOCAL_TEMP="$work/ansible-local" ansible-playbook -i localhost, "$work/render.yaml" \
+    -e "playbook=$root/example/ansible-docker/install.yaml" -e "fixture=$work" -e distribution=Ubuntu \
+    -e 'ansible_python_interpreter={{ ansible_playbook_python }}' > "$work/render.log" 2>&1 || {
+    cat "$work/render.log"; fail '渲染 Ubuntu 冲突任务失败'
+}
+accept 'Ubuntu 共用受管理文件检查通过且不运行 RPM 或 SELinux 命令'
+conflicts 'Ubuntu 已完成安装后'
+printf docker-ce > "$work/packages"
+PACKAGE_STATE=config-files accept 'Ubuntu 忽略已卸载包的残留配置状态'
+rm "$work/packages"
 printf '%s\n' 'ansible-docker 中断恢复测试通过'

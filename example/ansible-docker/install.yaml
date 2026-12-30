@@ -6,7 +6,7 @@
   vars:
     ansible_python_interpreter: /usr/bin/python3
     docker_stage: /var/lib/ansible-docker
-    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod, policycoreutils-python-utils]
+    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod]
     docker_platforms:
       x86_64:
         arch: amd64
@@ -40,13 +40,12 @@
       ansible.builtin.assert:
         that:
           - ansible_facts.system == 'Linux'
-          - ansible_facts.distribution == 'Rocky'
-          - ansible_facts.distribution_major_version == '10'
+          - >-
+            (ansible_facts.distribution == 'Rocky' and ansible_facts.distribution_major_version == '10') or
+            (ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version == '26.04')
           - ansible_facts.architecture in docker_platforms
           - ansible_facts.service_mgr == 'systemd'
-          - ansible_facts.selinux.status == 'enabled'
-          - ansible_facts.selinux.mode == 'enforcing'
-        fail_msg: 本示例仅支持 Rocky 10 x86_64/aarch64、systemd、SELinux Enforcing
+        fail_msg: 本示例仅支持 Rocky 10 或 Ubuntu 26.04、x86_64/aarch64、systemd
 
     - name: 选择目标架构
       ansible.builtin.set_fact:
@@ -57,7 +56,16 @@
         set -euo pipefail
         test -r /sys/fs/cgroup/cgroup.controllers
         grep -qw memory /sys/fs/cgroup/cgroup.controllers
-        for tool in tar sha256sum rpmkeys dnf semanage restorecon ip mount; do command -v "$tool"; done
+        for tool in tar sha256sum ip mount modprobe; do
+          command -v "$tool" || { echo "缺少工具：$tool" >&2; exit 1; }
+        done
+        {% if ansible_facts.distribution == 'Rocky' %}
+        for tool in rpm rpmkeys dnf getenforce setenforce; do
+          command -v "$tool" || { echo "缺少工具：$tool" >&2; exit 1; }
+        done
+        {% else %}
+        command -v dpkg-query || { echo '缺少工具：dpkg-query' >&2; exit 1; }
+        {% endif %}
         test "$(df -Pk /var/lib | awk 'NR==2 {print $4}')" -ge 1048576
         for unit in containerd.service docker.socket; do
           state=$(systemctl show "$unit" -p LoadState --value 2>/dev/null || true)
@@ -71,10 +79,22 @@
         for unit in /usr/lib/systemd/system/docker.service /lib/systemd/system/docker.service; do
           test ! -e "$unit" && test ! -L "$unit" || { echo "已有外部 docker.service $unit" >&2; exit 1; }
         done
-        if rpm -qa --qf '%{NAME}\n' | grep -E '^(docker.*|moby.*|containerd.*)$' > /dev/null; then
+        {% if ansible_facts.distribution == 'Rocky' %}
+        packages=$(rpm -qa --qf '%{NAME}\n')
+        {% else %}
+        packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n')
+        packages=$(printf '%s\n' "$packages" | awk '$1 == "installed" {print $2}')
+        {% endif %}
+        if printf '%s\n' "$packages" | grep -E '^(docker.*|moby.*|containerd.*)$' > /dev/null; then
           echo '已有 Docker/containerd 系统包' >&2; exit 1
         fi
         if test ! -f {{ docker_stage }}/managed.sha256 && test ! -f {{ docker_stage }}/pending.sha256; then
+          for directory in /data/docker /var/lib/docker; do
+            test ! -L "$directory" || { echo "拒绝接管符号链接数据目录 $directory" >&2; exit 1; }
+            if test -d "$directory" && test -n "$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit)"; then
+              echo "归属不明的非空 Docker 数据目录 ${directory}，停止安装，不迁移或删除数据" >&2; exit 1
+            fi
+          done
           for binary in {{ docker_binaries | join(' ') }}; do
             if command -v "$binary"; then echo "已有非本示例管理的 $binary" >&2; exit 1; fi
           done
@@ -101,6 +121,40 @@
       changed_when: false
 
   tasks:
+    - name: 查看已有 daemon 配置
+      ansible.builtin.command: cat /etc/docker/daemon.json
+      register: docker_existing_config
+      changed_when: false
+      failed_when: docker_existing_config.rc not in [0, 1]
+
+    - name: 检查已有数据根目录
+      ansible.builtin.assert:
+        that:
+          - (docker_existing_config.stdout | from_json).get('data-root', '/var/lib/docker') == '/data/docker'
+        fail_msg: 不迁移已有 Docker 数据根目录；现有配置不是 /data/docker，停止安装
+      when: docker_existing_config.rc == 0
+
+    - name: 检查 Ubuntu 已安装的离线依赖
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for package in iptables nftables iproute2 kmod; do
+          test "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed' || {
+            echo "Ubuntu 缺少已安装依赖 ${package}，停止离线安装，不运行 APT" >&2; exit 1;
+          }
+        done
+        for tool in iptables nft ip modprobe; do
+          command -v "$tool" || { echo "Ubuntu 缺少命令 $tool" >&2; exit 1; }
+        done
+        iptables --version | grep -F nf_tables || { echo 'Ubuntu iptables 必须使用 nf_tables 后端' >&2; exit 1; }
+        nft --version
+        for module in overlay br_netfilter nf_tables; do
+          modprobe -n "$module" || { echo "Ubuntu 缺少内核模块 ${module}，停止安装，不升级内核" >&2; exit 1; }
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: ansible_facts.distribution == 'Ubuntu'
+
     - name: 创建本示例私有材料目录
       ansible.builtin.file:
         path: "{{ docker_stage }}"
@@ -138,15 +192,16 @@
         owner: root
         group: root
 
-    - name: 检查元数据、全部摘要、公钥与静态二进制
+    - name: 检查全部摘要、公钥与静态二进制
       ansible.builtin.shell: |
         set -euo pipefail
         sha256sum -c SHA256SUMS
-        test "$(cat metadata)" = $'version=29.9.3\narch={{ docker_arch }}\nos=rocky\nos_major=10'
         echo '{{ docker_platform.checksum }}  docker-29.9.3.tgz' | sha256sum -c -
+        {% if ansible_facts.distribution == 'Rocky' %}
         echo '7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831  RPM-GPG-KEY-Rocky-10' | sha256sum -c -
         compgen -G 'rpms/iptables-nft-*.{{ ansible_facts.architecture }}.rpm' > /dev/null
         compgen -G 'rpms/nftables-*.{{ ansible_facts.architecture }}.rpm' > /dev/null
+        {% endif %}
       args:
         chdir: "{{ docker_payload }}"
         executable: /bin/bash
@@ -181,7 +236,6 @@
         set -euo pipefail
         database=$(mktemp -d /usr/lib/sysimage/rpm/ansible-docker-check.XXXXXX)
         trap 'rm -rf -- "$database"' EXIT
-        restorecon -RF "$database"
         rpm --dbpath "$database" --initdb
         rpmkeys --dbpath "$database" --import RPM-GPG-KEY-Rocky-10
         rpmkeys --dbpath "$database" --checksig rpms/*.rpm
@@ -192,6 +246,7 @@
         chdir: "{{ docker_payload }}"
         executable: /bin/bash
       changed_when: false
+      when: ansible_facts.distribution == 'Rocky'
 
     - name: 导入已校验的 Rocky 10 公钥
       # Rocky 10 公钥包含 v6 packet，旧 gpg 无法供 rpm_key 解析。
@@ -206,6 +261,7 @@
         executable: /bin/bash
       register: docker_key
       changed_when: "'imported' in docker_key.stdout_lines"
+      when: ansible_facts.distribution == 'Rocky'
 
     - name: 检查离线模块与目标内核匹配
       ansible.builtin.shell: |
@@ -225,6 +281,7 @@
         executable: /bin/bash
       register: docker_kernel
       changed_when: false
+      when: ansible_facts.distribution == 'Rocky'
 
     - name: 配置仅本地且检查签名的 DNF
       ansible.builtin.copy:
@@ -245,17 +302,35 @@
         owner: root
         group: root
         mode: '0600'
+      when: ansible_facts.distribution == 'Rocky'
 
     - name: 在服务变更前检查本地依赖事务
       ansible.builtin.shell: |
         set -euo pipefail
-        dnf --config={{ docker_stage }}/dnf.conf --noplugins '--disablerepo=*' --enablerepo=docker-offline \
+        transaction=$(LC_ALL=C dnf --config={{ docker_stage }}/dnf.conf --noplugins '--disablerepo=*' --enablerepo=docker-offline \
           --setopt=localpkg_gpgcheck=1 --setopt=install_weak_deps=False --setopt=tsflags=test -y \
-          install {{ (docker_dependency_roots + docker_kernel.stdout_lines) | map('quote') | join(' ') }}
+          install {{ (docker_dependency_roots + docker_kernel.stdout_lines) | map('quote') | join(' ') }}) || {
+            printf '%s\n' "$transaction" >&2; echo '本地依赖事务检查失败' >&2; exit 1;
+          }
+        printf '本地依赖事务预览（基础包变化如下）：\n%s\n' "$transaction"
+        printf '%s\n' "$transaction" | awk -v kernel="$(uname -r)" '
+          /^(Removing|Downgrading|Obsoleting|Replacing)( |:)/ {bad=1}
+          /^[[:space:]]+replacing[[:space:]]/ {bad=1}
+          /^[A-Z][A-Za-z ]*:/ {upgrade=($0 ~ /^Upgrading/)}
+          /^[[:space:]]*kernel([[:space:]-])/ {if (($1 != "kernel-modules" && $1 != "kernel-modules-extra") || $3 "." $2 != kernel || upgrade) bad=1}
+          END {exit bad}
+        ' || { echo '拒绝删除、降级或变更运行内核的依赖事务' >&2; exit 1; }
       args:
         chdir: "{{ docker_payload }}"
         executable: /bin/bash
+      register: docker_dependency_check
       changed_when: false
+      when: ansible_facts.distribution == 'Rocky'
+
+    - name: 显示本地依赖事务
+      ansible.builtin.debug:
+        var: docker_dependency_check.stdout_lines
+      when: ansible_facts.distribution == 'Rocky'
 
     - name: 离线安装网络工具与硬依赖
       ansible.builtin.dnf:
@@ -268,6 +343,36 @@
         disable_gpg_check: false
         install_weak_deps: false
         update_cache: false
+      when: ansible_facts.distribution == 'Rocky'
+
+    - name: 持久关闭 Rocky SELinux
+      ansible.builtin.lineinfile:
+        path: /etc/selinux/config
+        regexp: '^SELINUX='
+        line: SELINUX=disabled
+        backup: true
+      when: ansible_facts.distribution == 'Rocky'
+
+    - name: 按实时状态切换 Rocky SELinux
+      ansible.builtin.shell: |
+        set -euo pipefail
+        state=$(getenforce)
+        case "$state" in
+          Enforcing) setenforce 0; echo 'changed: 当前运行切到 Permissive' ;;
+          Permissive|Disabled) echo "当前运行状态 $state" ;;
+          *) echo "未知 SELinux 状态 $state" >&2; exit 1 ;;
+        esac
+        echo '持久配置为 disabled，本次不重启；内核状态变为 Disabled 需要以后重启。此设置降低 SELinux 访问控制保护。'
+      args:
+        executable: /bin/bash
+      register: docker_selinux
+      changed_when: "'changed:' in docker_selinux.stdout"
+      when: ansible_facts.distribution == 'Rocky'
+
+    - name: 说明 Rocky SELinux 无重启变更
+      ansible.builtin.debug:
+        var: docker_selinux.stdout_lines
+      when: ansible_facts.distribution == 'Rocky'
 
     - name: 检查 iptables nft 后端及磁盘条件
       ansible.builtin.shell: |
@@ -333,34 +438,10 @@
         - path: /data/docker
           mode: '0710'
 
-    - name: 查看已有 daemon 配置
-      ansible.builtin.command: cat /etc/docker/daemon.json
-      register: docker_existing_config
-      changed_when: false
-      failed_when: docker_existing_config.rc not in [0, 1]
-
     - name: 显示接管前的配置内容
       ansible.builtin.debug:
         var: docker_existing_config.stdout
       when: docker_existing_config.rc == 0
-
-    - name: 为自定义数据目录设置与默认目录相同的 SELinux 规则
-      ansible.builtin.shell: |
-        set -euo pipefail
-        if semanage fcontext -l | grep -Fx '/data/docker = /var/lib/docker' > /dev/null; then exit 0; fi
-        semanage fcontext -a -e /var/lib/docker /data/docker
-        echo added
-      args:
-        executable: /bin/bash
-      register: docker_selinux_rule
-      changed_when: "'added' in docker_selinux_rule.stdout_lines"
-
-    - name: 应用 SELinux 文件标签
-      ansible.builtin.command: >-
-        restorecon -RFv /data/docker
-        {% for binary in docker_binaries %}/usr/local/bin/{{ binary }} {% endfor %}
-      register: docker_labels
-      changed_when: docker_labels.stdout | length > 0
 
     - name: 校验后接管 daemon 配置并备份旧文件
       ansible.builtin.copy:
@@ -411,13 +492,12 @@
         enabled: true
         state: started
 
-    - name: 检查 Docker socket 和 SELinux 状态
+    - name: 检查 Docker socket 和数据目录
       ansible.builtin.shell: |
         set -euo pipefail
         /usr/local/bin/docker version
         /usr/local/bin/docker info
         test "$(/usr/local/bin/docker info --format '{% raw %}{{.DockerRootDir}}{% endraw %}')" = /data/docker
-        test "$(getenforce)" = Enforcing
         parent=$(systemctl show docker.service -p MainPID --value)
         pgrep -P "$parent" -x containerd
         test -S /var/run/docker.sock

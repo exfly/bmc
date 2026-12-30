@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd -P)
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -39,5 +39,5 @@ for ROCKY_RELEASE in '' 9.7 '10.3/../../' $'10.3\n10.2'; do
     grep -q 'Rocky 10 版本非法' "$work/error" || fail '缺少版本错误信息'
     [[ ! -e "$work/repos/offline.repo" ]] || fail '错误版本仍写入 RPM 源'
 done
-grep -Fq 'printf '\''rocky=%s\narch=%s\n'\'' "$releasever" "$arch" > /out/metadata' "$root/example/ansible-docker/package.sh" || fail 'RPM metadata 版本没有使用容器版本'
+! grep -Fq /out/metadata "$root/example/ansible-docker/package.sh" || fail '仍生成 rocky-deps metadata'
 printf '%s\n' 'ansible-docker RPM 源测试通过（不代表联网检查）'
