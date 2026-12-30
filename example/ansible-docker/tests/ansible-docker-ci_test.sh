@@ -66,11 +66,8 @@ case "$1" in
             'test -x /mnt/bmc/example/ansible-docker/artifacts/'*'/bmc-'*) exit "${BMC_SHARE_STATUS:-0}" ;;
             'test -f /mnt/bmc/example/ansible-docker/artifacts/'*'/ansible-runtime-'*) exit "${RUNTIME_SHARE_STATUS:-0}" ;;
             'cat /proc/sys/kernel/random/boot_id')
-                count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
+                count=$(grep -c "^install $vm " "$RECORD" || true)
                 if [[ "$count" == 2 && "${BOOT_CHANGED:-0}" == 1 ]]; then printf 'other-boot\n'; else printf 'same-boot\n'; fi ;;
-            'sudo systemctl show docker.service -p MainPID --value')
-                count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
-                if [[ "$count" == 2 && "${PID_CHANGED:-0}" == 1 ]]; then printf '456\n'; else printf '123\n'; fi ;;
             'id -un') printf '%s\n' "${VM_USER:-fixture}" ;;
             'mktemp -d /tmp/ansible-docker-ssh.XXXXXX')
                 directory=$(mktemp -d /tmp/ansible-docker-ssh.XXXXXX)
@@ -84,8 +81,10 @@ case "$1" in
             chmod\ *|rm\ *|test\ !\ -e\ *) "$@" ;;
             'sudo /mnt/bmc/example/ansible-docker/artifacts/'*'/bmc-'*)
                 [[ "$*" == *' run --rm --network=host '* ]] || exit 96
+                [[ "$*" == *' --interactive '* ]] || { printf 'bash -s 必须保留容器 stdin\n' >&2; exit 96; }
                 [[ "$*" == *'--mount type=bind,src=/mnt/bmc/example/ansible-docker,dst=/example,readonly'* ]] || exit 95
-                [[ "$*" == *"/artifacts/$EXPECTED_ARCH/ansible-runtime-$EXPECTED_ARCH.tar ansible-playbook -i /example/inventory.ini /example/install.yaml -e ansible_user=fixture" ]] || exit 94
+                [[ "$*" == *"/artifacts/$EXPECTED_ARCH/ansible-runtime-$EXPECTED_ARCH.tar bash -s -- fixture"* ]] || exit 94
+                script=$(cat)
                 credentials=$(< "$CREDENTIAL_RECORD")
                 [[ "$*" == *"--mount type=bind,src=$credentials,dst=/ssh,readonly"* ]] || exit 93
                 [[ "$(< "$credentials/identity")" == identity-fixture ]] || exit 92
@@ -121,13 +120,28 @@ case "$1" in
                     ' &
                     wait "$!"
                 fi
-                count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
-                if [[ "$count" == 2 ]]; then
-                    printf 'localhost : ok=20 changed=%s unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n' "${SECOND_CHANGED:-0}"
-                else
-                    printf 'localhost : ok=20 changed=7 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n'
+                export MOCK_VM="$vm"
+                rm -f "$NETWORK_STATE.pass"
+                if [[ "${RECEIPT_MODE:-}" == old-only ]]; then
+                    printf 'BMC_PASS_OK pass=1 pid=123\nBMC_PASS_OK pass=2 pid=123\n'
+                    exit 0
                 fi
-                if [[ -z "${FAIL_VM:-}" || "$vm" == "$FAIL_VM" ]]; then exit "${RUN_STATUS:-0}"; fi ;;
+                while [[ "$1" != bash ]]; do shift; done
+                shift 3
+                PATH="$NETWORK_BIN:$PATH" bash -s -- "$@" <<< "$script" > "$NETWORK_STATE.output" || { status=$?; cat "$NETWORK_STATE.output"; exit "$status"; }
+                awk -v mode="${RECEIPT_MODE:-}" -v missing="${MISSING_RECEIPT:-0}" '
+                    /^BMC_PASS_OK / {
+                        if (missing == 1 && / pass=1 /) next
+                        if (mode == "duplicate") print
+                        if (mode == "token") sub(/run=[^ ]+/, "run=wrong")
+                        if (mode == "vm") sub(/vm=[^ ]+/, "vm=wrong")
+                        if (mode == "pass") sub(/pass=2/, "pass=3")
+                        if (mode == "order") sub(/pass=1/, "pass=2")
+                        if (mode == "pid-zero") sub(/pid=[0-9]+/, "pid=0")
+                        if (mode == "pid-change" && / pass=2 /) sub(/pid=[0-9]+/, "pid=456")
+                    }
+                    { print }
+                ' "$NETWORK_STATE.output" ;;
             'sudo bash -s -- '*)
                 script=$(cat)
                 [[ "$script" == *'nft list table ip docker-bridges'* && "$script" == *'nft list table ip6 docker-bridges'* ]] || exit 81
@@ -162,6 +176,59 @@ case "$1" in
 esac
 SH
 mkdir "$work/network-bin"
+cat > "$work/network-bin/ansible-playbook" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == '-i /example/inventory.ini /example/install.yaml -e ansible_user=fixture' ]] || exit 94
+pass=1
+[[ ! -f "$NETWORK_STATE.pass" ]] || pass=2
+printf '%s\n' "$pass" > "$NETWORK_STATE.pass"
+printf 'install %s %s\n' "$MOCK_VM" "$pass" >> "$RECORD"
+if [[ -z "${FAIL_VM:-}" || "$MOCK_VM" == "$FAIL_VM" ]]; then
+    if [[ "$pass" == "${FAIL_PASS:-1}" && "${RUN_STATUS:-0}" != 0 ]]; then exit "$RUN_STATUS"; fi
+fi
+changed=7
+[[ "$pass" == 1 ]] || changed=${SECOND_CHANGED:-0}
+if [[ "$pass" == "${RECAP_PASS:-2}" ]]; then
+    [[ "${RECAP_MISSING:-0}" == 0 ]] || exit 0
+    printf 'localhost : ok=20 changed=%s unreachable=%s failed=%s skipped=0 rescued=0 ignored=0\n' "$changed" "${RECAP_UNREACHABLE:-0}" "${RECAP_FAILED:-0}"
+else
+    printf 'localhost : ok=20 changed=%s unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n' "$changed"
+fi
+SH
+cat > "$work/network-bin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+pass=$(< "$NETWORK_STATE.pass")
+printf 'verify %s %s\n' "$MOCK_VM" "$pass" >> "$RECORD"
+[[ "$*" == '-F /dev/null -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/ssh/hosts -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o BatchMode=yes -o IdentityAgent=none -i /ssh/identity -p 22 fixture@127.0.0.1 sudo bash -s' ]] || exit 93
+script=$(cat)
+# 执行真实服务检查脚本，只替换 VM 的绝对路径。
+script=${script//\/usr\/local\/bin\/docker/docker}
+script=${script//\/var\/run\/docker.sock/$NETWORK_STATE.sock}
+: > "$NETWORK_STATE.sock"
+[[ "${SOCKET_MISSING:-0}" == 0 ]] || rm "$NETWORK_STATE.sock"
+script=${script/'test -S '/'test -f '}
+PATH="$NETWORK_BIN:$PATH" bash -s <<< "$script"
+SH
+cat > "$work/network-bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'service %s %s %s\n' "$MOCK_VM" "$(< "$NETWORK_STATE.pass")" "$*" >> "$RECORD"
+[[ "${VERIFY_STATUS:-0}" == 0 ]] || exit "$VERIFY_STATUS"
+case "$*" in
+    'show docker.service -p MainPID --value')
+        if [[ "$(< "$NETWORK_STATE.pass")" == 2 && "${PID_CHANGED:-0}" == 1 ]]; then printf '456\n'; else printf '%s\n' "${MAIN_PID:-123}"; fi ;;
+    'is-active docker') exit "${ACTIVE_STATUS:-0}" ;;
+    'is-enabled docker') exit "${ENABLED_STATUS:-0}" ;;
+    *) exit 92 ;;
+esac
+SH
+cat > "$work/network-bin/pgrep" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == -P && "$2" =~ ^[1-9][0-9]*$ && "$3 $4" == '-x containerd' ]] || exit 91
+exit "${CONTAINERD_STATUS:-0}"
+SH
 cat > "$work/network-bin/bmc" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -182,7 +249,11 @@ cat > "$work/network-bin/docker" <<'SH'
 set -euo pipefail
 printf 'docker %s\n' "$*" >> "$RECORD"
 case "$1" in
-    info) exit "${DOCKER_INFO_STATUS:-0}" ;;
+    version)
+        if [[ $# == 1 ]]; then printf 'Docker version fixture\n'; else printf '%s\n' "${SERVER_VERSION:-29.10.2}"; fi ;;
+    info)
+        if [[ $# == 1 ]]; then exit "${DOCKER_INFO_STATUS:-0}"; fi
+        printf '%s\n' "${DOCKER_ROOT:-/data/docker}" ;;
     ps)
         [[ "$*" == "ps -aq --filter label=bmc-ci=$(basename "$(< "$CREDENTIAL_RECORD")")" ]] || exit 67
         touch "$NETWORK_STATE.server"
@@ -387,9 +458,14 @@ for HOST_ARCH in arm64 x86_64; do
     [[ $(grep -c '^package$' "$RECORD") == 1 ]] || fail '材料没有只准备一次'
     ! grep -Eq '^(stop|start) ' "$RECORD" || fail 'CI 不得停止或启动 VM'
     for vm in lima-rocky-10 lima-ubuntu-26.04; do
-        [[ $(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD") == 2 ]] || fail "$vm 没有安装两遍"
+        [[ $(grep -c "shell $vm sudo /mnt/bmc/.* run --rm " "$RECORD") == 1 ]] || fail "$vm runtime 必须只启动一次"
+        [[ $(grep -c "^install $vm " "$RECORD") == 2 ]] || fail "$vm 没有安装两遍"
+        [[ $(grep -c "^verify $vm " "$RECORD") == 2 ]] || fail "$vm 每遍必须通过 SSH 验证"
+        for pass in 1 2; do
+            grep -Eq "^BMC_PASS_OK run=ansible-docker-ssh\.[a-zA-Z0-9]+ vm=$vm pass=$pass pid=123$" "$work/output" || fail "$vm 缺少本轮每遍回执"
+        done
         [[ $(grep -c "shell $vm cat /proc/sys/kernel/random/boot_id" "$RECORD") == 2 ]] || fail "$vm 未比较 boot ID"
-        [[ $(grep -c "shell $vm sudo systemctl show docker.service -p MainPID --value" "$RECORD") == 2 ]] || fail "$vm 未比较 MainPID"
+        [[ $(grep -c "^service $vm .* show docker.service -p MainPID --value" "$RECORD") == 2 ]] || fail "$vm 未比较 MainPID"
         [[ $(grep -c "shell $vm rmdir -- /tmp/ansible-docker-ssh" "$RECORD") == 1 ]] || fail "$vm 未独立清理凭据"
         [[ $(grep -c "shell $vm sudo bash -s -- " "$RECORD") == 1 ]] || fail "$vm 未检查 nftables 表和真实网络"
     done
@@ -405,20 +481,19 @@ for HOST_ARCH in arm64 x86_64; do
         sequence=$(awk -v vm="$vm" '
             $2 != vm { next }
             /^shell .* mktemp -d / { print "credentials" }
-            /^shell .* ansible-playbook / { print "install" }
-            /^shell .* MainPID --value$/ { print "pid" }
-            /^shell .* sudo bash -c / { print "verify" }
+            /^install / { print "install" }
+            /^verify / { print "verify" }
             /^shell .* sudo bash -s -- / { print "network" }
             /^shell .* cat .*boot_id$/ { print "boot" }
             /^shell .* rmdir -- / { print "cleanup" }
         ' "$RECORD")
-        [[ "$sequence" == $'boot\ncredentials\ninstall\npid\nverify\ninstall\npid\nverify\nnetwork\nboot\ncleanup' ]] || fail "$vm 安装和验收顺序错误"
+        [[ "$sequence" == $'boot\ncredentials\ninstall\nverify\ninstall\nverify\nnetwork\nboot\ncleanup' ]] || fail "$vm 安装和验收顺序错误"
     done
     for kind in missing corrupt symlink directory; do
         ROCKY_BUNDLE_KIND="$kind" reject 1
         grep -Fq Rocky "$work/output" || fail "未报告 Rocky 包错误 $kind"
         ! grep -q " mktemp -d " "$RECORD" || fail "Rocky 包 $kind 仍然准备凭据"
-        ! grep -q " ansible-playbook " "$RECORD" || fail "Rocky 包 $kind 仍然安装"
+        ! grep -q '^install ' "$RECORD" || fail "Rocky 包 $kind 仍然安装"
     done
     for conflict in network server client; do
         NAME_CONFLICT="$conflict" reject 46
@@ -455,8 +530,36 @@ for HOST_ARCH in arm64 x86_64; do
     grep -Fq 'docker rm -f owned-server' "$RECORD" || fail '清理客户端失败未继续清理服务端'
     grep -Fq 'docker network rm owned-network' "$RECORD" || fail '清理容器失败未继续清理网络'
     NETWORK_STATUS=43 reject 43
-    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 4 ]] || fail '网络失败没有等待双方完成安装'
+    [[ $(grep -c '^install ' "$RECORD") == 4 ]] || fail '网络失败没有等待双方完成安装'
+    for failure in RECAP_MISSING RECAP_FAILED RECAP_UNREACHABLE; do
+        export "$failure=1"
+        RECAP_PASS=1 reject 1
+        ! grep -q '^verify ' "$RECORD" || fail '第一遍 recap 非法仍执行服务检查'
+        ! grep -q '^install .* 2$' "$RECORD" || fail '第一遍 recap 非法仍执行第二遍'
+        RECAP_PASS=2 reject 1
+        unset "$failure"
+    done
     SECOND_CHANGED=1 reject 1
+    for mode in old-only duplicate token vm pass order pid-zero pid-change; do
+        RECEIPT_MODE="$mode" reject 1
+        ! grep -q '^docker network create ' "$RECORD" || fail "非法回执仍执行网络验收 $mode"
+        if [[ "$mode" == old-only ]]; then
+            ! grep -q '^install ' "$RECORD" || fail '老回执场景不应执行安装脚本'
+        fi
+    done
+    MISSING_RECEIPT=1 reject 1
+    FAIL_PASS=2 RUN_STATUS=34 reject 34
+    grep -Fq 'ansible-playbook pass=1 status=0' "$work/output" || fail '缺少第一遍独立退出码'
+    grep -Fq 'ansible-playbook pass=2 status=34' "$work/output" || fail '缺少第二遍独立退出码'
+    for failure in ACTIVE_STATUS ENABLED_STATUS CONTAINERD_STATUS; do
+        export "$failure=35"
+        reject 35
+        unset "$failure"
+    done
+    SERVER_VERSION=wrong reject 1
+    DOCKER_ROOT=wrong reject 1
+    MAIN_PID=0 reject 1
+    SOCKET_MISSING=1 reject 1
     PID_CHANGED=1 reject 1
     BOOT_CHANGED=1 reject 1
     PACKAGE_STATUS=31 reject 31
@@ -469,16 +572,16 @@ for HOST_ARCH in arm64 x86_64; do
     tar -czf "$BUNDLE_FIXTURE" -C "$example/files" .
     RUN_STATUS=34 reject 34
     ! grep -q 'shell lima-rocky-10 sudo bash' "$RECORD" || fail '运行失败仍然检查服务'
-    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 2 ]] || fail '安装失败未等待两台 VM'
+    [[ $(grep -c '^install ' "$RECORD") == 2 ]] || fail '安装失败未等待两台 VM'
     FAIL_VM=lima-rocky-10 RUN_STATUS=34 REQUIRE_OVERLAP=1 reject 34
-    [[ $(grep -c 'shell lima-ubuntu-26.04 sudo /mnt/bmc/.* ansible-playbook ' "$RECORD") == 2 ]] || fail '单 VM 失败影响另一 VM 安装'
+    [[ $(grep -c '^install lima-ubuntu-26.04 ' "$RECORD") == 2 ]] || fail '单 VM 失败影响另一 VM 安装'
     grep -Fq '完成 vm=lima-ubuntu-26.04' "$work/output" || fail '单 VM 失败未等待另一 VM 完成'
     VERIFY_STATUS=35 reject 35
-    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 2 ]] || fail '验收失败未等待两台 VM'
+    [[ $(grep -c '^install ' "$RECORD") == 2 ]] || fail '验收失败未等待两台 VM'
     UPLOAD_STATUS=37 reject 37
-    ! grep -q ' ansible-playbook ' "$RECORD" || fail '上传凭据失败仍然安装'
+    ! grep -q '^install ' "$RECORD" || fail '上传凭据失败仍然安装'
     HOSTKEY_STATUS=38 reject 38
-    ! grep -q ' ansible-playbook ' "$RECORD" || fail '准备主机公钥失败仍然安装'
+    ! grep -q '^install ' "$RECORD" || fail '准备主机公钥失败仍然安装'
     for scenario in INT TERM INT-stop-failure TERM-query-failure TERM-still-running TERM-remove-failure INT-daemon-failure TERM-daemon-failure; do
         signal=${scenario%%-*}
         export BMC_STOP_STATUS=0 BMC_QUERY_STATUS=0 BMC_STILL_RUNNING=0 BMC_REMOVE_STATUS=0 DOCKER_INFO_STATUS=0
@@ -542,7 +645,8 @@ for HOST_ARCH in arm64 x86_64; do
             done
             rm "$CREDENTIAL_RECORD.$vm.worker" "$CREDENTIAL_RECORD.$vm.fifo"
             grep -Fq "remote-cleanup $vm" "$RECORD" || { cat "$work/output"; fail "$signal 未清理本轮远端资源 $vm"; }
-            [[ $(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD") == 1 ]] || { cat "$work/output"; fail "$signal 后仍开始第二遍安装"; }
+            [[ $(grep -c "shell $vm sudo /mnt/bmc/.* run --rm " "$RECORD") == 1 ]] || { cat "$work/output"; fail "$signal 后仍启动新 runtime"; }
+            ! grep -q "^install $vm 2$" "$RECORD" || fail "$signal 后仍开始第二遍安装"
             if [[ "$retain" == 1 ]]; then
                 directory=$(< "$CREDENTIAL_RECORD.$vm")
                 [[ -s "$directory/identity" && -s "$directory/hosts" ]] || fail '停止未确认却删除凭据'
