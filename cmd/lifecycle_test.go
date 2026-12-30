@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/exfly/bmc/cmd"
@@ -181,20 +182,21 @@ func TestLifecycleStopAndConcurrentRemove(t *testing.T) {
 func TestLifecycleStopEachIDGetsFullTimeout(t *testing.T) {
 	t.Parallel()
 
-	root := testDataRoot(t)
-	var ids []string
-	for range 3 {
-		bundle, lease, err := cmd.NewContainer(root)
-		require.NoError(t, err)
-		require.NoError(t, lease.Close())
-		id := filepath.Base(bundle)
-		ids = append(ids, id)
-		require.NoError(t, cmd.WriteMetadata(bundle, cmd.ContainerMetadata{Version: 1, ID: id, Status: "running"}))
-	}
-	bin := fixedRuntime(t, `bundle=${2%/state}
+	synctest.Test(t, func(t *testing.T) {
+		root := testDataRoot(t)
+		var ids []string
+		for range 3 {
+			bundle, lease, err := cmd.NewContainer(root)
+			require.NoError(t, err)
+			require.NoError(t, lease.Close())
+			id := filepath.Base(bundle)
+			ids = append(ids, id)
+			require.NoError(t, cmd.WriteMetadata(bundle, cmd.ContainerMetadata{Version: 1, ID: id, Status: "running"}))
+		}
+		bin := fixedRuntime(t, `bundle=${2%/state}
 case "$3" in
 kill)
- date +%s > "$bundle/$5"
+ touch "$bundle/$5"
  if [ "$5" = KILL ]; then touch "$bundle/stopped"; fi;;
 state)
  status=running
@@ -202,21 +204,33 @@ state)
  printf '{"id":"%s","status":"%s"}' "$4" "$status";;
 esac
 `)
-	deps := cmd.RunDependencies{Runtime: func(string) (string, error) { return bin, nil }}
-	out, err := lifecycleCLI(t, deps, root, "stop", append([]string{"-t", "8"}, ids...)...)
-	require.NoError(t, err)
-	require.Equal(t, strings.Join(ids, "\n")+"\n", out)
-	for _, id := range ids {
-		var timestamps []int64
-		for _, signal := range []string{"TERM", "KILL"} {
-			raw, errInner := os.ReadFile(filepath.Join(root, id, signal))
-			require.NoError(t, errInner)
-			seconds, errInner := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-			require.NoError(t, errInner)
-			timestamps = append(timestamps, seconds)
+		deps := cmd.RunDependencies{Runtime: func(string) (string, error) { return bin, nil }}
+		done := make(chan error, 1)
+		defer func() { <-done }()
+		var out string
+		start := time.Now()
+		go func() {
+			var err error
+			out, err = lifecycleCLI(t, deps, root, "stop", append([]string{"-t", "8"}, ids...)...)
+			done <- err
+			close(done)
+		}()
+		for _, id := range ids {
+			synctest.Wait()
+			require.FileExists(t, filepath.Join(root, id, "TERM"))
+			require.NoFileExists(t, filepath.Join(root, id, "KILL"))
+			time.Sleep(8*time.Second - time.Nanosecond)
+			synctest.Wait()
+			require.NoFileExists(t, filepath.Join(root, id, "KILL"), "container %s lost TERM wait time", id)
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			require.FileExists(t, filepath.Join(root, id, "KILL"))
+			require.FileExists(t, filepath.Join(root, id, "stopped"))
 		}
-		require.GreaterOrEqual(t, timestamps[1]-timestamps[0], int64(8), "container %s lost TERM wait time", id)
-	}
+		require.NoError(t, <-done)
+		require.Equal(t, strings.Join(ids, "\n")+"\n", out)
+		require.Equal(t, 24*time.Second, time.Since(start))
+	})
 }
 
 func TestLifecycleRejectsUnknownAndUnsafeData(t *testing.T) {
