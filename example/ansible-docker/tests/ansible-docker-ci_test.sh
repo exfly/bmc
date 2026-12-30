@@ -44,6 +44,7 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$RECORD"
 [[ "$2" == lima-rocky-10 || "$2" == lima-ubuntu-26.04 ]] || exit 98
 vm=$2
+export CREDENTIAL_RECORD="$CREDENTIAL_RECORD.$vm" NETWORK_STATE="$NETWORK_STATE.$vm"
 case "$1" in
     list)
         [[ "${MISSING_VM:-0}" == 0 ]] || exit 1
@@ -91,14 +92,42 @@ case "$1" in
                 [[ -s "$credentials/hosts" ]] || exit 91
                 [[ "$(ls -ld "$credentials")" == drwx------* ]] || exit 88
                 [[ "$(ls -l "$credentials/identity")" == -rw-------* ]] || exit 87
-                if [[ -n "${RUN_SIGNAL:-}" ]]; then kill -s "$RUN_SIGNAL" "$PPID"; fi
+                if [[ "${REQUIRE_OVERLAP:-0}" == 1 ]]; then
+                    touch "$CREDENTIAL_RECORD.running"
+                    other=lima-rocky-10
+                    [[ "$vm" != "$other" ]] || other=lima-ubuntu-26.04
+                    peer="${CREDENTIAL_RECORD%.$vm}.$other.running"
+                    for attempt in {1..100}; do
+                        [[ ! -e "$peer" ]] || break
+                        sleep 0.02
+                    done
+                    [[ -e "$peer" ]] || { echo '两台 VM 未重叠运行' >&2; exit 69; }
+                fi
+                if [[ "${SIGNAL_HOLD:-0}" == 1 ]]; then
+                    pgid=$(ps -o pgid= -p "$PPID" | tr -d ' ')
+                    [[ "$pgid" != "$(ps -o pgid= -p "$(< "$CI_PID_RECORD")" | tr -d ' ')" ]] || exit 64
+                    [[ "$(ps -o pid= -p "$pgid" | tr -d ' ')" == "$pgid" ]] || exit 63
+                    printf '%s\n' "$PPID" > "$CREDENTIAL_RECORD.worker"
+                    printf '%s\n' "$$" > "$CREDENTIAL_RECORD.limactl"
+                    bash -c '
+                        printf "%s\n" "$$" > "$CREDENTIAL_RECORD.child"
+                        bash -c '\''
+                            printf "%s\n" "$$" > "$CREDENTIAL_RECORD.grandchild"
+                            mkfifo "$CREDENTIAL_RECORD.fifo"
+                            exec 3<> "$CREDENTIAL_RECORD.fifo"
+                            read -r -u 3 never
+                        '\'' &
+                        wait "$!"
+                    ' &
+                    wait "$!"
+                fi
                 count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
                 if [[ "$count" == 2 ]]; then
                     printf 'localhost : ok=20 changed=%s unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n' "${SECOND_CHANGED:-0}"
                 else
                     printf 'localhost : ok=20 changed=7 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n'
                 fi
-                exit "${RUN_STATUS:-0}" ;;
+                if [[ -z "${FAIL_VM:-}" || "$vm" == "$FAIL_VM" ]]; then exit "${RUN_STATUS:-0}"; fi ;;
             'sudo bash -s -- '*)
                 script=$(cat)
                 [[ "$script" == *'nft list table ip docker-bridges'* && "$script" == *'nft list table ip6 docker-bridges'* ]] || exit 81
@@ -107,22 +136,64 @@ case "$1" in
                 vm_path='export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
                 script=${script/"$vm_path"/}
                 [[ "$script" != *'/usr/local/sbin:'* ]] || { printf 'mock 未移除 VM PATH\n' >&2; exit 71; }
-                PATH="$NETWORK_BIN:$PATH" bash -s -- "$EXPECTED_ARCH" <<< "$script" ;;
-            'sudo bash -c '*) exit "${VERIFY_STATUS:-0}" ;;
+                PATH="$NETWORK_BIN:$PATH" bash -s -- "$EXPECTED_ARCH" "$(basename "$(< "$CREDENTIAL_RECORD")")" <<< "$script" ;;
+            'sudo bash -c '*)
+                if [[ "$4" == *'bmc=$1'* ]]; then
+                    token=$(basename "$(< "$CREDENTIAL_RECORD")")
+                    [[ "$7" == "/var/lib/bmc-ansible-docker/$token" ]] || exit 67
+                    [[ "$4" == *'stop --time 0'* && "$4" == *'test -z '* ]] || exit 66
+                    [[ -f "$(< "$CREDENTIAL_RECORD")/identity" ]] || exit 65
+                    printf 'remote-cleanup %s\n' "$vm" >> "$RECORD"
+                    if [[ "$4" == *'label=bmc-ci='* ]]; then printf 'remote-network-cleanup %s\n' "$vm" >> "$RECORD"; fi
+                    PATH="$NETWORK_BIN:$PATH" bash -c "$4" bash "$NETWORK_BIN/bmc" "$7" "$token"
+                elif [[ "$4" == *'label=bmc-ci='* ]]; then
+                    token=$(basename "$(< "$CREDENTIAL_RECORD")")
+                    [[ "$6" == "$token" ]] || exit 67
+                    printf 'remote-network-cleanup %s\n' "$vm" >> "$RECORD"
+                    cleanup_path='export PATH=/usr/local/bin:$PATH'
+                    script=${4/"$cleanup_path"/}
+                    [[ "$script" != *'export PATH='* ]] || exit 71
+                    PATH="$NETWORK_BIN:$PATH" bash -c "$script" bash "$token"
+                fi
+                exit "${VERIFY_STATUS:-0}" ;;
             *) printf '未处理 mock 命令 %s\n' "$*" >&2; exit 90 ;;
         esac ;;
     *) exit 89 ;;
 esac
 SH
 mkdir "$work/network-bin"
+cat > "$work/network-bin/bmc" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'bmc %s\n' "$*" >> "$RECORD"
+case "$1" in
+    ps)
+        [[ "${BMC_QUERY_STATUS:-0}" == 0 ]] || exit "$BMC_QUERY_STATUS"
+        if [[ ! -f "$NETWORK_STATE.stopped" || "${BMC_STILL_RUNNING:-0}" == 1 ]]; then printf 'owned-ansible\n'; fi ;;
+    stop)
+        [[ "${BMC_STOP_STATUS:-0}" == 0 ]] || exit "$BMC_STOP_STATUS"
+        touch "$NETWORK_STATE.stopped" ;;
+    rm) [[ "${BMC_REMOVE_STATUS:-0}" == 0 ]] || exit "$BMC_REMOVE_STATUS" ;;
+    *) exit 74 ;;
+esac
+SH
 cat > "$work/network-bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'docker %s\n' "$*" >> "$RECORD"
 case "$1" in
+    info) exit "${DOCKER_INFO_STATUS:-0}" ;;
+    ps)
+        [[ "$*" == "ps -aq --filter label=bmc-ci=$(basename "$(< "$CREDENTIAL_RECORD")")" ]] || exit 67
+        touch "$NETWORK_STATE.server"
+        printf 'owned-server\n' ;;
     load) [[ "$*" == "load --input /mnt/bmc/example/ansible-docker/artifacts/$EXPECTED_ARCH/ansible-runtime-$EXPECTED_ARCH.tar" ]] ;;
     network)
         case "$2" in
+            ls)
+                [[ "$*" == "network ls -q --filter label=bmc-ci=$(basename "$(< "$CREDENTIAL_RECORD")")" ]] || exit 67
+                touch "$NETWORK_STATE.network"
+                printf 'owned-network\n' ;;
             create)
                 if [[ "${NAME_CONFLICT:-}" == network ]]; then touch "$NETWORK_STATE.existing-network"; exit 46; fi
                 [[ "${NETWORK_CREATE_STATUS:-0}" == 0 ]] || exit "$NETWORK_CREATE_STATUS"
@@ -228,22 +299,30 @@ chmod +x "$work/network-bin/"*
 export NETWORK_BIN="$work/network-bin" NETWORK_STATE="$work/network-state"
 # 可信连接中的 host 公钥读取在 mock VM 上改为夹具，不接触宿主密钥。
 original=$(< "$example/ci.sh")
-printf '%s\n' "${original//\/etc\/ssh\/ssh_host_ed25519_key.pub/$work/host.pub}" > "$example/ci.sh"
+hostkey_path=/etc/ssh/ssh_host_ed25519_key.pub
+printf '%s\n' "${original//"$hostkey_path"/$work/host.pub}" > "$example/ci.sh"
 printf 'ssh-ed25519 fixture-public-key fixture\n' > "$work/host.pub"
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" RECORD="$work/commands" IDENTITY="$work/identity"
 export CREDENTIAL_RECORD="$work/credentials" HOST_ARCH=arm64 VM_ARCH=aarch64 EXPECTED_ARCH=arm64
-run_ci() { (cd /; bash "$example/ci.sh" "$@"); }
+export CI_PID_RECORD="$work/ci-pid"
+run_ci() { (cd /; exec sh -c 'printf "%s\n" "$$" > "$CI_PID_RECORD"; exec bash "$@"' sh "$example/ci.sh" "$@"); }
 cleaned() {
-    if [[ -f "$CREDENTIAL_RECORD" ]]; then
-        [[ ! -e "$(< "$CREDENTIAL_RECORD")" ]] || fail '退出未清理凭据'
-        rm "$CREDENTIAL_RECORD"
-    fi
-    [[ ! -e "$NETWORK_STATE.network" && ! -e "$NETWORK_STATE.server" && ! -e "$NETWORK_STATE.client" ]] || fail '退出未清理网络或容器'
-    if [[ -n "${NAME_CONFLICT:-}" ]]; then
-        [[ -e "$NETWORK_STATE.existing-$NAME_CONFLICT" ]] || fail "误删既有 $NAME_CONFLICT"
-        rm "$NETWORK_STATE.existing-$NAME_CONFLICT"
-    fi
+    local vm credentials network
+    for vm in lima-rocky-10 lima-ubuntu-26.04; do
+        credentials="$CREDENTIAL_RECORD.$vm"
+        network="$NETWORK_STATE.$vm"
+        if [[ -f "$credentials" ]]; then
+            [[ ! -e "$(< "$credentials")" ]] || { cat "$work/output"; fail "退出未清理凭据 $vm"; }
+            rm "$credentials"
+        fi
+        rm -f "$credentials.running"
+        [[ ! -e "$network.network" && ! -e "$network.server" && ! -e "$network.client" ]] || fail "退出未清理网络或容器 $vm"
+        if [[ -n "${NAME_CONFLICT:-}" ]]; then
+            [[ -e "$network.existing-$NAME_CONFLICT" ]] || fail "误删既有 $NAME_CONFLICT $vm"
+            rm "$network.existing-$NAME_CONFLICT"
+        fi
+    done
     ! grep -Fq identity-fixture "$work/output" || fail '日志输出了私钥'
     ! grep -Eq '^((delete|create)|.*known_hosts|.*ssh-keyscan)' "$RECORD" || fail '操作了禁止资源'
 }
@@ -302,7 +381,7 @@ for HOST_ARCH in arm64 x86_64; do
     ! grep -Eq '^(stop|start)' "$RECORD" || fail '准备后缺材料仍然重启'
     : > "$RECORD"
     before=$(cksum < "$runtime")
-    run_ci > "$work/output" 2>&1 || { cat "$work/output"; fail '正常 CI 失败'; }
+    REQUIRE_OVERLAP=1 run_ci > "$work/output" 2>&1 || { cat "$work/output"; fail '正常并行 CI 失败'; }
     [[ "$(cksum < "$runtime")" == "$before" ]] || fail 'runtime 预检修改了归档'
     cleaned
     [[ $(grep -c '^package$' "$RECORD") == 1 ]] || fail '材料没有只准备一次'
@@ -319,17 +398,22 @@ for HOST_ARCH in arm64 x86_64; do
     sequence=$(awk '
         /^list .* --format \{\{\.Arch\}\}$/ { print "preflight " $2 }
         /^shell .* uname -r$/ { print "kernel" }
-        /^package$/ { print }
-        /^shell .* mktemp -d / { print "credentials " $2 }
-        /^shell .* ansible-playbook / { print "install " $2 }
-        /^shell .* sudo bash -c / { print "verify " $2 }
-        /^shell .* rmdir -- / { print "cleanup " $2 }
+        /^package$/ { print; exit }
     ' "$RECORD")
-    expected=$'preflight lima-rocky-10\npreflight lima-ubuntu-26.04\nkernel\npackage'
+    [[ "$sequence" == $'preflight lima-rocky-10\npreflight lima-ubuntu-26.04\nkernel\npackage' ]] || fail '预检和打包顺序错误'
     for vm in lima-rocky-10 lima-ubuntu-26.04; do
-        expected+=$'\n'"credentials $vm"$'\n'"install $vm"$'\n'"verify $vm"$'\n'"install $vm"$'\n'"verify $vm"$'\n'"cleanup $vm"
+        sequence=$(awk -v vm="$vm" '
+            $2 != vm { next }
+            /^shell .* mktemp -d / { print "credentials" }
+            /^shell .* ansible-playbook / { print "install" }
+            /^shell .* MainPID --value$/ { print "pid" }
+            /^shell .* sudo bash -c / { print "verify" }
+            /^shell .* sudo bash -s -- / { print "network" }
+            /^shell .* cat .*boot_id$/ { print "boot" }
+            /^shell .* rmdir -- / { print "cleanup" }
+        ' "$RECORD")
+        [[ "$sequence" == $'boot\ncredentials\ninstall\npid\nverify\ninstall\npid\nverify\nnetwork\nboot\ncleanup' ]] || fail "$vm 安装和验收顺序错误"
     done
-    [[ "$sequence" == "$expected" ]] || fail '预检、打包、凭据、安装、验收和清理顺序错误'
     for kind in missing corrupt symlink directory; do
         ROCKY_BUNDLE_KIND="$kind" reject 1
         grep -Fq Rocky "$work/output" || fail "未报告 Rocky 包错误 $kind"
@@ -354,13 +438,13 @@ for HOST_ARCH in arm64 x86_64; do
         grep -q '^docker rm -f ' "$RECORD" || fail "$failure 失败未清理容器"
         grep -q '^docker network rm ' "$RECORD" || fail "$failure 失败未清理网络"
     done
-    [[ $(grep -c '^client-http$' "$RECORD" || true) == 1 ]] || fail '客户端没有通过服务名请求 HTTP'
+    [[ $(grep -c '^client-http$' "$RECORD" || true) == 2 ]] || fail '客户端没有通过服务名请求 HTTP'
     for bad_http in HTTP_STATUS HTTP_BODY HTTP_TIMEOUT; do
         case "$bad_http" in HTTP_STATUS) value='503 Unavailable' ;; HTTP_BODY) value=wrong ;; HTTP_TIMEOUT) value=1 ;; esac
         export "$bad_http=$value"
         if [[ "$bad_http" == HTTP_TIMEOUT ]]; then reject 124; else reject 1; fi
         unset "$bad_http"
-        [[ $(grep -c '^client-http$' "$RECORD") == 10 ]] || fail 'HTTP 失败没有有界重试'
+        [[ $(grep -c '^client-http$' "$RECORD") == 20 ]] || fail 'HTTP 失败没有有界重试'
         ! grep -q '^host-http ' "$RECORD" || fail '客户端失败仍然检查宿主端口'
     done
     PUBLISHED_PORT=invalid reject 1
@@ -371,7 +455,7 @@ for HOST_ARCH in arm64 x86_64; do
     grep -Fq 'docker rm -f owned-server' "$RECORD" || fail '清理客户端失败未继续清理服务端'
     grep -Fq 'docker network rm owned-network' "$RECORD" || fail '清理容器失败未继续清理网络'
     NETWORK_STATUS=43 reject 43
-    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 2 ]] || fail '网络失败后继续安装其他 VM'
+    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 4 ]] || fail '网络失败没有等待双方完成安装'
     SECOND_CHANGED=1 reject 1
     PID_CHANGED=1 reject 1
     BOOT_CHANGED=1 reject 1
@@ -385,15 +469,96 @@ for HOST_ARCH in arm64 x86_64; do
     tar -czf "$BUNDLE_FIXTURE" -C "$example/files" .
     RUN_STATUS=34 reject 34
     ! grep -q 'shell lima-rocky-10 sudo bash' "$RECORD" || fail '运行失败仍然检查服务'
-    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 1 ]] || fail '安装失败仍然继续安装'
-    ! grep -q '^shell lima-ubuntu-26.04 mktemp ' "$RECORD" || fail '首台 VM 失败仍然运行第二台'
+    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 2 ]] || fail '安装失败未等待两台 VM'
+    FAIL_VM=lima-rocky-10 RUN_STATUS=34 REQUIRE_OVERLAP=1 reject 34
+    [[ $(grep -c 'shell lima-ubuntu-26.04 sudo /mnt/bmc/.* ansible-playbook ' "$RECORD") == 2 ]] || fail '单 VM 失败影响另一 VM 安装'
+    grep -Fq '完成 vm=lima-ubuntu-26.04' "$work/output" || fail '单 VM 失败未等待另一 VM 完成'
     VERIFY_STATUS=35 reject 35
-    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 1 ]] || fail '验收失败仍然继续安装'
+    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 2 ]] || fail '验收失败未等待两台 VM'
     UPLOAD_STATUS=37 reject 37
     ! grep -q ' ansible-playbook ' "$RECORD" || fail '上传凭据失败仍然安装'
     HOSTKEY_STATUS=38 reject 38
     ! grep -q ' ansible-playbook ' "$RECORD" || fail '准备主机公钥失败仍然安装'
-    RUN_SIGNAL=TERM reject 143
+    for scenario in INT TERM INT-stop-failure TERM-query-failure TERM-still-running TERM-remove-failure INT-daemon-failure TERM-daemon-failure; do
+        signal=${scenario%%-*}
+        export BMC_STOP_STATUS=0 BMC_QUERY_STATUS=0 BMC_STILL_RUNNING=0 BMC_REMOVE_STATUS=0 DOCKER_INFO_STATUS=0
+        retain=0
+        case "$scenario" in
+            *-stop-failure) BMC_STOP_STATUS=49; retain=1 ;;
+            *-query-failure) BMC_QUERY_STATUS=49; retain=1 ;;
+            *-still-running) BMC_STILL_RUNNING=1; retain=1 ;;
+            *-remove-failure) BMC_REMOVE_STATUS=49; retain=1 ;;
+            *-daemon-failure) DOCKER_INFO_STATUS=49 ;;
+        esac
+        : > "$RECORD"
+        # 既有进程与 CI 同时运行，不能被 worker 组信号波及。
+        sleep 1000 &
+        unrelated=$!
+        (
+            for attempt in {1..500}; do
+                [[ ! -p "$CREDENTIAL_RECORD.lima-rocky-10.fifo" || ! -p "$CREDENTIAL_RECORD.lima-ubuntu-26.04.fifo" ]] || break
+                sleep 0.02
+            done
+            [[ -f "$CREDENTIAL_RECORD.lima-rocky-10.worker" && -f "$CREDENTIAL_RECORD.lima-ubuntu-26.04.worker" ]] || exit 68
+            kill -s "$signal" "$(< "$CI_PID_RECORD")"
+            for attempt in {1..100}; do
+                kill -0 "$(< "$CI_PID_RECORD")" 2>/dev/null || exit 0
+                sleep 0.02
+            done
+            touch "$work/signal-timeout"
+            # 超时只释放测试自己的阻塞后代，让 RED 有界返回。
+            for vm in lima-rocky-10 lima-ubuntu-26.04; do
+                kill -TERM "$(< "$CREDENTIAL_RECORD.$vm.grandchild")" 2>/dev/null || :
+            done
+        ) &
+        sender=$!
+        status=0
+        SIGNAL_HOLD=1 REQUIRE_OVERLAP=1 run_ci > "$work/output" 2>&1 || status=$?
+        wait "$sender" || fail '未能向父进程发送信号'
+        [[ ! -e "$work/signal-timeout" ]] || fail "$signal 未终止阻塞的子孙进程，父 wait 卡住"
+        kill -0 "$unrelated" 2>/dev/null || fail "$signal 误杀既有进程"
+        kill "$unrelated"
+        wait "$unrelated" 2>/dev/null || :
+        expected=130
+        [[ "$signal" != TERM ]] || expected=143
+        [[ "$status" == "$expected" ]] || { cat "$work/output"; fail "$signal 退出码 $status != $expected"; }
+        if [[ "$scenario" == *-failure || "$retain" == 1 ]]; then
+            grep -q '本轮远端资源清理失败' "$work/output" || fail '远端清理失败没有日志'
+        fi
+        if [[ "$DOCKER_INFO_STATUS" != 0 ]]; then
+            grep -q 'Docker.*无法确认' "$work/output" || fail 'Docker daemon 不可达未报告网络清理无法确认'
+            ! grep -q '^docker ps ' "$RECORD" || fail 'Docker daemon 不可达仍然查询资源'
+        else
+            grep -q '^docker network rm owned-network' "$RECORD" || { cat "$work/output"; fail '停止确认失败后未继续清理网络'; }
+        fi
+        ! grep -q '已清理' "$work/output" || fail '中断时虚称已清理'
+        for vm in lima-rocky-10 lima-ubuntu-26.04; do
+            worker=$(< "$CREDENTIAL_RECORD.$vm.worker")
+            ! kill -0 "$worker" 2>/dev/null || fail "$signal 后 VM 子进程仍存活"
+            for kind in limactl child grandchild; do
+                descendant=$(< "$CREDENTIAL_RECORD.$vm.$kind")
+                ! kill -0 "$descendant" 2>/dev/null || fail "$signal 后 $kind 仍存活"
+                rm "$CREDENTIAL_RECORD.$vm.$kind"
+            done
+            rm "$CREDENTIAL_RECORD.$vm.worker" "$CREDENTIAL_RECORD.$vm.fifo"
+            grep -Fq "remote-cleanup $vm" "$RECORD" || { cat "$work/output"; fail "$signal 未清理本轮远端资源 $vm"; }
+            [[ $(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD") == 1 ]] || { cat "$work/output"; fail "$signal 后仍开始第二遍安装"; }
+            if [[ "$retain" == 1 ]]; then
+                directory=$(< "$CREDENTIAL_RECORD.$vm")
+                [[ -s "$directory/identity" && -s "$directory/hosts" ]] || fail '停止未确认却删除凭据'
+                [[ "$(ls -ld "$directory")" == drwx------* ]] || fail '保留凭据目录权限不是 0700'
+                grep -Fq "保留临时凭据目录：$directory" "$work/output" || fail '未打印保留凭据目录'
+                grep -q '确认.*停止.*删除' "$work/output" || fail '未打印停止确认后的恢复提示'
+                ! grep -Fq "$directory/identity" "$work/output" || fail '日志应只打印目录'
+                ! grep -Fq "shell $vm rm -f -- $directory" "$RECORD" || fail '停止未确认仍尝试删除凭据'
+                rm -rf -- "$directory"
+            fi
+            grep -Fq "remote-network-cleanup $vm" "$RECORD" || fail '未单独尝试网络资源清理'
+            rm -f "$NETWORK_STATE.$vm.stopped"
+        done
+        cleaned
+        unset BMC_STOP_STATUS BMC_QUERY_STATUS BMC_STILL_RUNNING BMC_REMOVE_STATUS DOCKER_INFO_STATUS
+    done
     CLEANUP_STATUS=39 reject 1
     grep -q '临时凭据清理失败' "$work/output" || fail '没有报告清理失败'
     RUN_STATUS=34 CLEANUP_STATUS=39 reject 34
@@ -450,6 +615,7 @@ reject 1 extra
 grep -Fq 'ansible_host=127.0.0.1' "$example/inventory.ini"
 grep -Fq 'ansible_port=22' "$example/inventory.ini"
 grep -Fq 'ansible_connection=ssh' "$example/inventory.ini"
+grep -Fq 'ansible_ssh_pipelining=true' "$example/inventory.ini" || fail '未启用 SSH pipelining'
 grep -Fq 'ansible_become=true' "$example/inventory.ini"
 grep -Fq 'ansible_python_interpreter=/usr/bin/python3' "$example/inventory.ini"
 grep -Fq 'ansible_ssh_private_key_file=/ssh/identity' "$example/inventory.ini"
