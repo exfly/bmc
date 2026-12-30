@@ -58,6 +58,10 @@ for RPM_ARCH in aarch64 x86_64; do
     for package in kernel-modules kernel-modules-extra; do
         grep -Fq "https://dl.rockylinux.org/pub/rocky/10.3/BaseOS/$RPM_ARCH/os/Packages/k/$package-$target.rpm" "$RECORD" || fail "缺少官方精确版本直链 $package"
     done
+    EXACT_STATUS=1 run "$target" https://rpm.example https://fallback.example/path%20name+extra || fail '自定义文件源回退失败'
+    for package in kernel-modules kernel-modules-extra; do
+        grep -Fq "https://fallback.example/path%20name+extra/10.3/BaseOS/$RPM_ARCH/os/Packages/k/$package-$target.rpm" "$RECORD" || fail "自定义回退丢失版本或架构：$package"
+    done
     grep -Fq 'install_weak_deps=False' "$RECORD" || fail '丢失硬依赖限制'
     EXACT_STATUS=1 CURL_STATUS=22 reject "$target"
     EXACT_STATUS=1 RPM_NAME=wrong reject "$target"

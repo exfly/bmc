@@ -18,7 +18,7 @@ func TestRuntimeDownloadIsPinnedAndVerified(t *testing.T) {
 	require.NoError(t, err)
 	text := string(raw)
 	require.NotContains(t, strings.Fields(text), "jq", "下载 runc 不应额外安装 jq")
-	for _, required := range []string{"ARG GO_VERSION", "ARG DOCKER_REGISTRY=docker.1ms.run", "${DOCKER_REGISTRY}/library/golang:${GO_VERSION}-alpine", "rm -rf bin", "bash scripts/download-runc.sh"} {
+	for _, required := range []string{"ARG GO_VERSION", "ARG DOCKER_REGISTRY=docker.1ms.run", "${BMC_DOCKER_REGISTRY%/}/library/golang:${GO_VERSION}-alpine", "rm -rf bin", "bash scripts/download-runc.sh"} {
 		require.Contains(t, text, required, "Dockerfile missing %q", required)
 	}
 }
@@ -34,6 +34,8 @@ func TestBakeTargets(t *testing.T) {
 		{"", "", "docker.1ms.run"}, {"bake-test", "", "docker.1ms.run"},
 		{"", "registry.example:5000", "registry.example:5000"}, {"bake-test", "registry.example:5000", "registry.example:5000"},
 		{"", "docker.io", "docker.io"}, {"bake-test", "docker.io", "docker.io"},
+		{"", "docker.1ms.run/", "docker.1ms.run"}, {"", "registry.example:5000///", "registry.example:5000"},
+		{"", "docker.io///", "docker.io"},
 	} {
 		version, registry := test.version, test.registry
 		t.Run("registry="+registry+"/version="+version, func(t *testing.T) {
@@ -93,6 +95,160 @@ func TestBakeTargets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDirectBakeRegistry(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("需要 Docker Buildx 检查 Bake 配置")
+	}
+	for _, registry := range []string{"docker.1ms.run/", "registry.example:5000///", "docker.io///"} {
+		t.Run(registry, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.Command("docker", "buildx", "bake", "--print")
+			cmd.Env = append(os.Environ(), "GO_VERSION=1.26.0", "DOCKER_REGISTRY="+registry)
+			output, err := cmd.Output()
+			require.NoError(t, err)
+			var plan struct {
+				Target map[string]struct {
+					Args map[string]string `json:"args"`
+				} `json:"target"`
+			}
+			require.NoError(t, json.Unmarshal(output, &plan))
+			for _, arch := range []string{"amd64", "arm64"} {
+				require.Equal(t, strings.TrimRight(registry, "/"), plan.Target["build-"+arch].Args["DOCKER_REGISTRY"])
+			}
+		})
+	}
+}
+
+func TestDirectDockerfileRegistry(t *testing.T) {
+	t.Parallel()
+
+	for _, file := range []string{"Dockerfile", "Dockerfile.example"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			for _, line := range []string{
+				"ARG BMC_DOCKER_REGISTRY=${DOCKER_REGISTRY:-docker.1ms.run}",
+				"ARG BMC_DOCKER_REGISTRY=${BMC_DOCKER_REGISTRY%%//*}",
+				"${BMC_DOCKER_REGISTRY%/}/library/",
+			} {
+				require.Contains(t, string(raw), line)
+			}
+			t.Run("BuildKit", func(t *testing.T) {
+				t.Parallel()
+
+				if output, dockerErr := exec.Command("docker", "info").CombinedOutput(); dockerErr != nil {
+					t.Skipf("需要可用的 Docker daemon 检查 BuildKit 参数展开: %v\n%s", dockerErr, output)
+				}
+				prefix, _, _ := strings.Cut(string(raw), "FROM ")
+				probe := filepath.Join(t.TempDir(), "Dockerfile")
+				content := prefix + "FROM scratch\nARG BMC_DOCKER_REGISTRY\nARG RESULT=${BMC_DOCKER_REGISTRY%/}\n"
+				require.NoError(t, os.WriteFile(probe, []byte(content), 0600))
+				for _, registry := range []string{
+					"<unset>", "", "docker.1ms.run/", "registry.example:5000", "registry.example:5000///", "docker.io", "docker.io///",
+				} {
+					t.Run("registry="+registry, func(t *testing.T) {
+						t.Parallel()
+
+						checkDockerfileRegistry(t, probe, registry)
+					})
+				}
+			})
+		})
+	}
+}
+
+func checkDockerfileRegistry(t *testing.T, probe, registry string) {
+	t.Helper()
+
+	args := []string{"buildx", "build", "--call=outline", "--file", probe}
+	want := strings.TrimRight(registry, "/")
+	if registry != "<unset>" {
+		args = append(args, "--build-arg", "DOCKER_REGISTRY="+registry)
+	}
+	if registry == "<unset>" || registry == "" {
+		want = "docker.1ms.run"
+	}
+	cmd := exec.Command("docker", append(args, filepath.Dir(probe))...)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	for line := range strings.SplitSeq(string(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "RESULT" {
+			require.Equal(t, want, fields[1], registry)
+
+			return
+		}
+	}
+	t.Fatalf("BuildKit 未返回展开结果: %s", output)
+}
+
+func TestBakeMirrorArgs(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("需要 Docker Buildx 检查 Bake 配置")
+	}
+	defaults := map[string]string{
+		"GOPROXY":                     "https://goproxy.cn,direct",
+		"GOSUMDB":                     "sum.golang.google.cn",
+		"GITHUB_RELEASE_PROXY_PREFIX": "https://gh-proxy.org/",
+		"ALPINE_MIRROR":               "https://dl-cdn.alpinelinux.org/alpine",
+	}
+	for _, value := range []string{"<unset>", "", "https://mirror.example/path/"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.Command("docker", "buildx", "bake", "--print")
+			cmd.Env = bakeMirrorEnvironment(defaults, value)
+			output, err := cmd.Output()
+			require.NoError(t, err, "%s", output)
+			var plan struct {
+				Target map[string]struct {
+					Args map[string]string `json:"args"`
+				} `json:"target"`
+			}
+			require.NoError(t, json.Unmarshal(output, &plan))
+			for _, arch := range []string{"amd64", "arm64"} {
+				for key, fallback := range defaults {
+					want := value
+					if value == "<unset>" || (key == "ALPINE_MIRROR" && value == "") {
+						want = fallback
+					}
+					require.Equal(t, want, plan.Target["build-"+arch].Args[key], key)
+				}
+			}
+		})
+	}
+	cmd := exec.Command("docker", "buildx", "bake", "--print")
+	cmd.Env = append(os.Environ(), "GO_VERSION=1.26.0", "ALPINE_MIRROR=")
+	output, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "ALPINE_MIRROR")
+}
+
+func bakeMirrorEnvironment(defaults map[string]string, value string) []string {
+	environment := make([]string, 0, len(os.Environ())+len(defaults)+1)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, ok := defaults[key]; !ok && key != "GO_VERSION" {
+			environment = append(environment, entry)
+		}
+	}
+	environment = append(environment, "GO_VERSION=1.26.0")
+	for key := range defaults {
+		if value != "<unset>" && (key != "ALPINE_MIRROR" || value != "") {
+			environment = append(environment, key+"="+value)
+		}
+	}
+
+	return environment
 }
 
 func TestBakeMakeTargets(t *testing.T) {

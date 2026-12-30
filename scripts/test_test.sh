@@ -21,6 +21,7 @@ fi
 
 # 自检默认走非 CI 分支，CI 环境保留行为在下面单独检查。
 export GITHUB_ACTIONS=false
+unset DOCKER_REGISTRY GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE CGO_ENABLED GOOS TEST_OS
 
 # 宿主即使是 macOS，原有自检仍验证 Linux 分支。
 cat > "$work/tools/uname" <<'STUB'
@@ -31,6 +32,8 @@ chmod +x "$work/tools/uname"
 export PATH="$work/tools:$PATH"
 
 # 用真实 Go 编译嵌入声明，覆盖缺文件和整个目录不存在的情况。
+# fixture 只有标准库依赖，不应访问模块代理或校验服务。
+export GOPROXY=off GOSUMDB=off
 real_go=$(command -v go)
 # fixture 只检查 Go 参数和 overlay，生成宿主可执行文件，不依赖 Docker。
 export TEST_REAL_GO="$real_go" TEST_HOST_OS="$("$real_go" env GOHOSTOS)"
@@ -136,6 +139,8 @@ for profile in 'race coverage.out' "$work/linked fixture results/absolute race.o
     fi
 done
 
+# 默认场景必须检查未设置变量时的行为，不能继承 fixture 的离线配置。
+unset GOPROXY GOSUMDB GOPATH GOMODCACHE GOCACHE
 cat > "$work/tools/go" <<'GO'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -378,21 +383,28 @@ cmp "$work/linux-go-env" "$TEST_RECORD/go-env"
 cmp "$TEST_RECORD/body-Linux" "$TEST_RECORD/body-Darwin"
 check_clean
 
-# CI 保留调用者环境；非 CI 覆盖代理和缓存，两种平台都检查。
+# CI 与非 CI 都保留调用者环境，两种平台都检查。
 for os in Linux Darwin; do
     for ci in false true; do
         TEST_OS=$os GITHUB_ACTIONS=$ci GOSUMDB=original-sum GOPROXY=original-proxy \
             GOPATH=/original/go GOMODCACHE=/original/mod GOCACHE=/original/cache \
             /bin/bash "$repo/scripts/test.sh"
-        if [[ "$ci" == true ]]; then
-            printf '%s\n' "${CGO_ENABLED-}" linux original-sum original-proxy /original/go /original/mod /original/cache > "$work/expected"
-        else
-            printf '%s\n' "${CGO_ENABLED-}" linux sum.golang.google.cn https://goproxy.cn,direct \
-                /tmp/gocache/go-mod /tmp/gocache/go-mod /tmp/gocache/go-cache > "$work/expected"
-        fi
+        printf '%s\n' "${CGO_ENABLED-}" linux original-sum original-proxy /original/go /original/mod /original/cache > "$work/expected"
         cmp "$work/expected" "$TEST_RECORD/go-env"
         check_clean
     done
+done
+
+for os in Linux Darwin; do
+    TEST_OS=$os GITHUB_ACTIONS=false GOSUMDB= GOPROXY= GOPATH= GOMODCACHE= GOCACHE= \
+        /bin/bash "$repo/scripts/test.sh"
+    printf '%s\n' "${CGO_ENABLED-}" linux '' '' '' '' '' > "$work/expected"
+    cmp "$work/expected" "$TEST_RECORD/go-env"
+    if [[ "$os" == Darwin ]]; then
+        for variable in GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE; do
+            grep -Fxq "$variable=" "$TEST_RECORD/docker-run"
+        done
+    fi
 done
 
 # 仓库内外的相对/绝对路径和两种参数形式，均须保留用户产物。
@@ -458,4 +470,24 @@ PATH="$work/minimal" /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || 
 [[ "$status" != 0 ]]
 grep -q '[Dd]ocker' "$work/output"
 check_clean
+# 镜像名前必须去掉全部尾斜杠，Docker 失败状态仍保留。
+cat > "$work/tools/docker" <<'STUB'
+#!/bin/bash
+[[ "$1" != info ]] || exit 0
+printf '%s\n' "$@" > "$TEST_RECORD/docker-run"
+exit 23
+STUB
+for registry in '<unset>' '' docker.1ms.run/ registry.example:5000 registry.example:5000/// docker.io docker.io///; do
+    expected=${registry:-docker.1ms.run}
+    if [[ "$registry" == '<unset>' ]]; then expected=docker.1ms.run; fi
+    while [[ "$expected" == */ ]]; do expected=${expected%/}; done
+    status=0
+    if [[ "$registry" == '<unset>' ]]; then
+        (unset DOCKER_REGISTRY; TEST_OS=Darwin /bin/bash "$repo/scripts/test.sh") > "$work/output" 2>&1 || status=$?
+    else
+        TEST_OS=Darwin DOCKER_REGISTRY=$registry /bin/bash "$repo/scripts/test.sh" > "$work/output" 2>&1 || status=$?
+    fi
+    [[ "$status" == 23 ]]
+    grep -Fxq "$expected/library/golang:1.25.0" "$TEST_RECORD/docker-run"
+done
 printf '%s\n' '测试入口自检通过'

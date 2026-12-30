@@ -1,11 +1,16 @@
-# syntax=docker/dockerfile:1
-# docker.io/docker/dockerfile:1
-
 # docker build -t tmp:dev -f Dockerfile.example . && docker save -o tmp/tmp.tar tmp:dev
 
-FROM alpine:edge AS build
+ARG DOCKER_REGISTRY=docker.1ms.run
+ARG BMC_DOCKER_REGISTRY=${DOCKER_REGISTRY:-docker.1ms.run}
+ARG BMC_DOCKER_REGISTRY=${BMC_DOCKER_REGISTRY%%//*}
+FROM ${BMC_DOCKER_REGISTRY%/}/library/alpine:edge AS build
+ARG ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine
 
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories
+RUN printf '%s\n' "$ALPINE_MIRROR" | grep -Eq '^https://[a-zA-Z0-9][a-zA-Z0-9.:-]*(/[a-zA-Z0-9._~%+/-]*)?$' \
+    && [ "$(printf '%s' "$ALPINE_MIRROR" | wc -l)" -eq 0 ] \
+    || { echo 'ALPINE_MIRROR 必须是非空 HTTPS 基地址' >&2; exit 1; }; \
+    mirror=$ALPINE_MIRROR; while [ "${mirror%/}" != "$mirror" ]; do mirror=${mirror%/}; done; \
+    sed -i "s|https\{0,1\}://[^/]*/alpine/|$mirror/|g" /etc/apk/repositories
 
 WORKDIR /app
 
@@ -13,7 +18,8 @@ ENV VERSION2 ${VERSION}
 
 RUN apk add --no-cache skopeo tini
 
-RUN apk add --no-cache helm kubectl --repository=http://mirrors.tuna.tsinghua.edu.cn/alpine/edge/testing/
+RUN mirror=$ALPINE_MIRROR; while [ "${mirror%/}" != "$mirror" ]; do mirror=${mirror%/}; done; \
+    apk add --no-cache helm kubectl --repository="$mirror/edge/testing/"
 
 ENV VERSION ${VERSION}
 

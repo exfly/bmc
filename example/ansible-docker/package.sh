@@ -7,10 +7,24 @@ project=$(cd "$root/../.." && pwd -P)
 version=29.9.3
 # 清华 HTTPS 下载内容的固定摘要，非 Docker 官方签名或独立来源证明。
 key_checksum=7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831
-source=https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable
+DOCKER_STATIC_MIRROR=${DOCKER_STATIC_MIRROR-https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable}
+ROCKY_MIRROR=${ROCKY_MIRROR-https://mirrors.aliyun.com/rockylinux}
+ROCKY_FALLBACK_MIRROR=${ROCKY_FALLBACK_MIRROR-https://dl.rockylinux.org/pub/rocky}
+DEBIAN_MIRROR=${DEBIAN_MIRROR-https://deb.debian.org/debian}
+DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR-https://deb.debian.org/debian-security}
 
 check_prerequisites() {
     [[ $# -eq 0 ]] || fail 'package.sh 只接受零参数'
+    local variable value
+    for variable in DOCKER_STATIC_MIRROR ROCKY_MIRROR ROCKY_FALLBACK_MIRROR DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR; do
+        value=${!variable}
+        [[ "$value" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.:-]*(/[a-zA-Z0-9._~%+/-]*)?$ ]] || fail "$variable 必须是非空 HTTPS 基地址，不能包含查询、空白或代码字符"
+        while [[ "$value" == */ ]]; do value=${value%/}; done
+        printf -v "$variable" '%s' "$value"
+    done
+    registry=${DOCKER_REGISTRY:-docker.1ms.run}
+    while [[ "$registry" == */ ]]; do registry=${registry%/}; done
+    source=$DOCKER_STATIC_MIRROR
     case "$(uname -m)" in
         x86_64|amd64)
             arch=amd64; rpm_arch=x86_64; machine_expected=3e00
@@ -57,10 +71,12 @@ prepare_rpms() {
     log "准备 Rocky 10 RPM arch=$arch"
     deps="$staging/rocky-deps"
     mkdir -p "$deps/rpms"
-    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i ${DOCKER_REGISTRY:-docker.1ms.run}/library/rockylinux:10.3 bash -s -- "$rpm_arch" "${ROCKY_KERNEL_VERSION:-}" <<'SH' || fail 'Rocky RPM 准备失败'
+    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i "$registry/library/rockylinux:10.3" bash -s -- "$rpm_arch" "${ROCKY_KERNEL_VERSION:-}" "$ROCKY_MIRROR" "$ROCKY_FALLBACK_MIRROR" <<'SH' || fail 'Rocky RPM 准备失败'
 set -euo pipefail
 arch=$1
 target_kernel=${2:-}
+rocky_mirror=${3-https://mirrors.aliyun.com/rockylinux}
+rocky_fallback_mirror=${4-https://dl.rockylinux.org/pub/rocky}
 if [[ -n "$target_kernel" ]]; then
     [[ "$target_kernel" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(\.[0-9]+)*\.el10(_[0-9]+)?\.$arch$ ]] || { echo "Rocky 目标内核版本或架构非法：$target_kernel" >&2; exit 1; }
 fi
@@ -73,7 +89,7 @@ for repository in BaseOS AppStream CRB extras; do
     cat >> /etc/yum.repos.d/offline.repo <<EOF
 [offline-$repository]
 name=Rocky $releasever $repository
-baseurl=https://mirrors.aliyun.com/rockylinux/$releasever/$repository/\$basearch/os/
+baseurl=$rocky_mirror/$releasever/$repository/\$basearch/os/
 enabled=1
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
@@ -96,7 +112,7 @@ if ! dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir
     for package in kernel-modules kernel-modules-extra; do
         file="/out/rpms/$package-$kernel.rpm"
         curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 240 --retry 2 \
-            --output "$file" "https://dl.rockylinux.org/pub/rocky/$releasever/BaseOS/$arch/os/Packages/k/$package-$kernel.rpm"
+            --output "$file" "$rocky_fallback_mirror/$releasever/BaseOS/$arch/os/Packages/k/$package-$kernel.rpm"
         [[ "$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "$file")" == "$package-$kernel" ]] || { echo "官方 RPM 版本不匹配：$file" >&2; exit 1; }
     done
 fi
@@ -126,7 +142,10 @@ build_runtime() {
     log "构建 Ansible runtime arch=$arch"
     local image="bmc-ansible-docker:$version-$arch" runtime="$staging/ansible-runtime-$arch.tar" manifest config
     # runtime Dockerfile 无 COPY；只送入 Dockerfile，避免上传离线大包。
-    docker build --platform "linux/$arch" -t "$image" - < "$root/Dockerfile" || fail 'runtime 构建失败'
+    docker build --platform "linux/$arch" -t "$image" \
+        --build-arg "DOCKER_REGISTRY=$registry" \
+        --build-arg "DEBIAN_MIRROR=$DEBIAN_MIRROR" \
+        --build-arg "DEBIAN_SECURITY_MIRROR=$DEBIAN_SECURITY_MIRROR" - < "$root/Dockerfile" || fail 'runtime 构建失败'
     docker save --output "$runtime" "$image" || fail 'runtime 保存失败'
     tar -tf "$runtime" > /dev/null || fail 'runtime tar 归档损坏'
     manifest=$(tar -xOf "$runtime" manifest.json) || fail 'runtime 缺少 manifest.json'
