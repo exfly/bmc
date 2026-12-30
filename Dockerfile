@@ -11,16 +11,18 @@ COPY go.mod go.sum ./
 
 RUN env \
 	GOSUMDB=sum.golang.google.cn \
-	GOPROXY=https://goproxy.io,direct \
+	GOPROXY=https://goproxy.cn,direct \
 	go mod download -x
 
 COPY . .
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
+ARG GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/
+
 RUN apk add --no-cache bash curl \
 	&& rm -rf bin \
-	&& bash scripts/download-runc.sh "${TARGETARCH}"
+	&& GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX} bash scripts/download-runc.sh "${TARGETARCH}"
 RUN env \
 	GO111MODULE=on \
 	CGO_ENABLED=0 \
