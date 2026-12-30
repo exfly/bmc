@@ -109,7 +109,8 @@ func TestExecuteFailure(t *testing.T) {
 	t.Parallel()
 	if mode := os.Getenv("BMC_TEST_EXECUTE_FAILURE"); mode != "" {
 		rootCmd := cmd.NewRootCommand(slog.Default())
-		if mode == "container" {
+		switch mode {
+		case "container":
 			rootCmd.AddCommand(
 				&cobra.Command{
 					Use:  "exit-test",
@@ -117,7 +118,13 @@ func TestExecuteFailure(t *testing.T) {
 				},
 			)
 			rootCmd.SetArgs([]string{"exit-test"})
-		} else {
+		case "business":
+			rootCmd = &cobra.Command{Use: "bmc"}
+			rootCmd.AddCommand(cmd.NewRunCommand(cmd.RunDependencies{Platform: "linux"}))
+			rootCmd.SetArgs([]string{
+				"run", "--data-root", os.Getenv("BMC_TEST_DATA_ROOT"), "/missing-image.tar", "private-argument-marker",
+			})
+		default:
 			rootCmd.SetArgs([]string{"unknown-command"})
 		}
 		cmd.ExecuteCommand(rootCmd)
@@ -129,16 +136,28 @@ func TestExecuteFailure(t *testing.T) {
 		message string
 	}{
 		{"container", 7, "status 7"}, {"cli", 125, "unknown command"},
+		{"business", 125, "open Docker save archive"},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
 			t.Parallel()
 			process := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExecuteFailure$")
-			process.Env = append(os.Environ(), "BMC_TEST_EXECUTE_FAILURE="+test.mode)
+			process.Env = append(os.Environ(),
+				"BMC_TEST_EXECUTE_FAILURE="+test.mode, "BMC_TEST_SECRET=private-environment-marker",
+				"BMC_TEST_DATA_ROOT="+filepath.Join(t.TempDir(), "data"),
+			)
 			output, err := process.CombinedOutput()
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)
 			require.Equal(t, test.code, exit.ExitCode())
 			require.Contains(t, string(output), test.message)
+			require.Contains(t, string(output), "cmd/root.go:")
+			require.Contains(t, string(output), "execute()")
+			require.NotContains(t, string(output), "private-environment-marker")
+			require.NotContains(t, string(output), "private-argument-marker")
+			if test.mode == "business" {
+				require.Contains(t, string(output), "cmd/image.go:")
+				require.Contains(t, string(output), "loadImage()")
+			}
 		})
 	}
 }

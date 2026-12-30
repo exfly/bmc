@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-set -euo pipefail
-fail() { printf '[ansible-docker-ci] %s\n' "$*" >&2; exit 1; }
+set -Eeuo pipefail
+stack_error() {
+    local status=$1 frame=0
+    printf '[ansible-docker-ci] 失败（退出码 %s）\n' "$status" >&2
+    while caller "$frame" >&2; do frame=$((frame + 1)); done
+    exit "$status"
+}
+trap 'stack_error "$?"' ERR
+fail() { printf '[ansible-docker-ci] %s\n' "$*" >&2; stack_error 1; }
 log() { printf '[ansible-docker-ci] %s\n' "$*"; }
 [[ $# -eq 0 ]] || fail 'ci.sh 只接受零参数'
 root=$(cd "$(dirname "$0")" && pwd -P)

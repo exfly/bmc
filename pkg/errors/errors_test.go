@@ -1,8 +1,10 @@
 package errors_test
 
 import (
+	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/samber/oops"
@@ -86,6 +88,87 @@ func TestStacktraceOmitsContext(t *testing.T) {
 	require.Contains(t, stack, "errors_test.go:")
 	require.NotContains(t, stack, "private-context-marker")
 	require.NotContains(t, stack, "safe message")
+}
+
+func TestStacktraceOmitsFrameLikeMessages(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.Wrap(errors.New("failure\n  --- at private-argument-marker"))
+	err := errors.Wrapf(cause, "context\n  --- at private-context-marker")
+	stack := errors.Stacktrace(err)
+	require.NotContains(t, stack, "private-argument-marker")
+	require.NotContains(t, stack, "private-context-marker")
+	require.Contains(t, stack, "errors_test.go:")
+	require.Contains(t, stack, "TestStacktraceOmitsFrameLikeMessages()")
+	var inner, outer oops.OopsError
+	require.ErrorAs(t, cause, &inner)
+	require.ErrorAs(t, err, &outer)
+	innerFrame, outerFrame := inner.StackFrames()[0], outer.StackFrames()[0]
+	require.Less(t,
+		strings.Index(stack, fmt.Sprintf("  --- at %s:%d", innerFrame.File, innerFrame.Line)),
+		strings.Index(stack, fmt.Sprintf("  --- at %s:%d", outerFrame.File, outerFrame.Line)),
+	)
+	for _, detailed := range []oops.OopsError{inner, outer} {
+		frame := detailed.StackFrames()[0]
+		require.Contains(t, stack, fmt.Sprintf("  --- at %s:%d", frame.File, frame.Line))
+	}
+	seen := make(map[string]bool)
+	for line := range strings.SplitSeq(stack, "\n") {
+		require.False(t, seen[line], "duplicate frame: %s", line)
+		seen[line] = true
+	}
+}
+
+func joinedStackFirstBranch() error {
+	return errors.Wrapf(errors.New("private-first-message"), "private-first-context")
+}
+
+func joinedStackSecondBranch() error {
+	return oops.With("secret", "private-second-context").Wrap(errors.New("private-second-message"))
+}
+
+func TestStacktraceJoinedBranches(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		wrap func(error) error
+	}{
+		{"direct", func(err error) error { return err }},
+		{"wrapped", errors.Wrap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			first, second := joinedStackFirstBranch(), joinedStackSecondBranch()
+			joined := errors.Join(first, errors.New("private-plain-message"), second, oops.OopsError{})
+			stack := errors.Stacktrace(tc.wrap(joined))
+			require.Contains(t, stack, "joinedStackFirstBranch()")
+			require.Contains(t, stack, "joinedStackSecondBranch()")
+			for _, branch := range []error{first, second} {
+				var detailed oops.OopsError
+				require.ErrorAs(t, branch, &detailed)
+				frame := detailed.StackFrames()[0]
+				require.Contains(t, stack, fmt.Sprintf("  --- at %s:%d %s()", frame.File, frame.Line, frame.Function))
+			}
+			require.NotContains(t, stack, "private-")
+			seen := make(map[string]bool)
+			for line := range strings.SplitSeq(stack, "\n") {
+				require.NotEmpty(t, line)
+				require.False(t, seen[line], "duplicate frame: %s", line)
+				seen[line] = true
+			}
+		})
+	}
+}
+
+func TestStacktraceEmptyFrames(t *testing.T) {
+	t.Parallel()
+
+	require.Empty(t, errors.Stacktrace(oops.OopsError{}))
+	stack := errors.Stacktrace(errors.Wrap(oops.OopsError{}))
+	require.True(t, strings.HasPrefix(stack, "  --- at "), stack)
+	require.NotContains(t, stack, "\n\n")
 }
 
 func TestStandardErrors(t *testing.T) {

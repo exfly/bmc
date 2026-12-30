@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-set -euo pipefail
-fail() { printf '[ansible-docker] %s\n' "$*" >&2; exit 1; }
+set -Eeuo pipefail
+stack_error() {
+    local status=$1 frame=0
+    printf '[ansible-docker] 失败（退出码 %s）\n' "$status" >&2
+    while caller "$frame" >&2; do frame=$((frame + 1)); done
+    exit "$status"
+}
+trap 'stack_error "$?"' ERR
+fail() { printf '[ansible-docker] %s\n' "$*" >&2; stack_error 1; }
 log() { printf '[ansible-docker] %s\n' "$*"; }
 root=$(cd "$(dirname "$0")" && pwd -P)
 project=$(cd "$root/../.." && pwd -P)
