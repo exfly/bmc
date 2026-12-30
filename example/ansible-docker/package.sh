@@ -223,12 +223,12 @@ verify_packages() {
 
 # 缓存只信任本脚本成功生成的私有快照，不读取 artifacts 建立记录。
 check_cache_tree() {
-    local base=$1 item mode
-    while IFS= read -r -d '' item; do
-        [[ ! -L "$item" && -O "$item" && ( -d "$item" || -f "$item" ) ]] || fail 'package 缓存必须是当前用户的普通文件或目录，不能是符号链接'
-        mode=$(stat -c %a "$item" 2>/dev/null || stat -f %Lp "$item")
-        (( (8#$mode & 0077) == 0 )) || fail 'package 缓存权限必须仅允许当前用户访问'
-    done < <(find "$base" -print0)
+    local base=$1 invalid
+    invalid=$(find "$base" \( ! -uid "$EUID" -o ! \( -type d -o -type f \) \) -print) || fail '无法检查 package 缓存'
+    [[ -z "$invalid" ]] || fail 'package 缓存必须是当前用户的普通文件或目录，不能是符号链接'
+    invalid=$(find "$base" \( -perm -0040 -o -perm -0020 -o -perm -0010 -o \
+        -perm -0004 -o -perm -0002 -o -perm -0001 \) -print) || fail '无法检查 package 缓存'
+    [[ -z "$invalid" ]] || fail 'package 缓存权限必须仅允许当前用户访问'
 }
 
 prepare_cache() {
