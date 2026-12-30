@@ -1,0 +1,436 @@
+---
+- name: 从本地材料安装 Docker 静态二进制
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    docker_stage: /var/lib/ansible-docker
+    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod, policycoreutils-python-utils]
+    docker_platforms:
+      x86_64:
+        arch: amd64
+        machine: 3e00
+        checksum: 3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
+      aarch64:
+        arch: arm64
+        machine: b700
+        checksum: 1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2
+    docker_platform: "{{ docker_platforms[ansible_facts.architecture] }}"
+    docker_binaries:
+      - containerd
+      - containerd-shim-runc-v2
+      - ctr
+      - docker
+      - docker-init
+      - docker-proxy
+      - dockerd
+      - runc
+  pre_tasks:
+    - name: 禁止安装到 runtime 容器
+      ansible.builtin.assert:
+        that:
+          - (ansible_connection | default('ssh')) == 'ssh'
+        fail_msg: 必须通过 SSH 安装，禁止 connection=local
+
+    - name: 收集目标系统信息
+      ansible.builtin.setup:
+
+    - name: 限定已验证的目标系统
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.system == 'Linux'
+          - ansible_facts.distribution == 'Rocky'
+          - ansible_facts.distribution_major_version == '10'
+          - ansible_facts.architecture in docker_platforms
+          - ansible_facts.service_mgr == 'systemd'
+          - ansible_facts.selinux.status == 'enabled'
+          - ansible_facts.selinux.mode == 'enforcing'
+        fail_msg: 本示例仅支持 Rocky 10 x86_64/aarch64、systemd、SELinux Enforcing
+
+    - name: 选择目标架构
+      ansible.builtin.set_fact:
+        docker_arch: "{{ docker_platforms[ansible_facts.architecture].arch }}"
+
+    - name: 检查内核、磁盘、工具和现有安装冲突
+      ansible.builtin.shell: |
+        set -euo pipefail
+        test -r /sys/fs/cgroup/cgroup.controllers
+        grep -qw memory /sys/fs/cgroup/cgroup.controllers
+        for tool in tar sha256sum rpmkeys dnf semanage restorecon ip mount; do command -v "$tool"; done
+        test "$(df -Pk /var/lib | awk 'NR==2 {print $4}')" -ge 1048576
+        for unit in containerd.service docker.socket; do
+          state=$(systemctl show "$unit" -p LoadState --value 2>/dev/null || true)
+          test "$state" = not-found || { echo "冲突服务 $unit: $state" >&2; exit 1; }
+        done
+        state=$(systemctl show docker.service -p LoadState --value 2>/dev/null || true)
+        if test "$state" != not-found; then
+          location=$(systemctl show docker.service -p FragmentPath --value 2>/dev/null || true)
+          test "$location" = /etc/systemd/system/docker.service || { echo '已有非本示例管理的 docker.service' >&2; exit 1; }
+        fi
+        for unit in /usr/lib/systemd/system/docker.service /lib/systemd/system/docker.service; do
+          test ! -e "$unit" && test ! -L "$unit" || { echo "已有外部 docker.service $unit" >&2; exit 1; }
+        done
+        if rpm -qa --qf '%{NAME}\n' | grep -E '^(docker.*|moby.*|containerd.*)$' > /dev/null; then
+          echo '已有 Docker/containerd 系统包' >&2; exit 1
+        fi
+        if test ! -f {{ docker_stage }}/managed.sha256 && test ! -f {{ docker_stage }}/pending.sha256; then
+          for binary in {{ docker_binaries | join(' ') }}; do
+            if command -v "$binary"; then echo "已有非本示例管理的 $binary" >&2; exit 1; fi
+          done
+        fi
+        if test -f {{ docker_stage }}/managed.sha256; then
+          while read -r digest file; do
+            test -f "$file" && test ! -L "$file" || { echo "管理文件丢失或类型错误 $file" >&2; exit 1; }
+          done < {{ docker_stage }}/managed.sha256
+        fi
+        for file in {% for binary in docker_binaries %}/usr/local/bin/{{ binary }} {% endfor %}/etc/systemd/system/docker.service; do
+          if test -e "$file" || test -L "$file"; then
+            test -f "$file" && test ! -L "$file" && digest=$(sha256sum "$file") &&
+              grep -Fxq -- "$digest" {{ docker_stage }}/managed.sha256 {{ docker_stage }}/pending.sha256 2>/dev/null || {
+                echo "已有非本示例管理或内容被修改的文件 $file" >&2; exit 1;
+              }
+          fi
+        done
+        for binary in {{ docker_binaries | join(' ') }}; do
+          location=$(command -v "$binary" || true)
+          test -z "$location" || test "$location" = "/usr/local/bin/$binary" || { echo "冲突二进制 $location" >&2; exit 1; }
+        done
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+  tasks:
+    - name: 创建本示例私有材料目录
+      ansible.builtin.file:
+        path: "{{ docker_stage }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: 上传完整离线归档
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/artifacts/{{ docker_arch }}/docker-offline-29.9.3-{{ docker_arch }}.tar.gz"
+        dest: "{{ docker_stage }}/bundle.tar.gz"
+        owner: root
+        group: root
+        mode: '0600'
+      register: docker_uploaded
+
+    - name: 按归档内容隔离材料，避免混入旧 RPM
+      ansible.builtin.set_fact:
+        docker_payload: "{{ docker_stage }}/payload-{{ docker_uploaded.checksum }}"
+
+    - name: 创建本次归档目录
+      ansible.builtin.file:
+        path: "{{ docker_payload }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: 展开本地材料
+      ansible.builtin.unarchive:
+        src: "{{ docker_stage }}/bundle.tar.gz"
+        dest: "{{ docker_payload }}"
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: 检查元数据、全部摘要、公钥与静态二进制
+      ansible.builtin.shell: |
+        set -euo pipefail
+        sha256sum -c SHA256SUMS
+        test "$(cat metadata)" = $'version=29.9.3\narch={{ docker_arch }}\nos=rocky\nos_major=10'
+        echo '{{ docker_platform.checksum }}  docker-29.9.3.tgz' | sha256sum -c -
+        echo '7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831  RPM-GPG-KEY-Rocky-10' | sha256sum -c -
+        compgen -G 'rpms/iptables-nft-*.{{ ansible_facts.architecture }}.rpm' > /dev/null
+        compgen -G 'rpms/nftables-*.{{ ansible_facts.architecture }}.rpm' > /dev/null
+      args:
+        chdir: "{{ docker_payload }}"
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 展开已校验的 Docker 原始静态包
+      ansible.builtin.unarchive:
+        src: "{{ docker_payload }}/docker-29.9.3.tgz"
+        dest: "{{ docker_payload }}"
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: 验证候选二进制架构与 daemon 配置
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for binary in {{ docker_binaries | join(' ') }}; do
+          test -f "docker/$binary" && test ! -L "docker/$binary" && test -x "docker/$binary"
+          test "$(od -An -tx1 -N6 "docker/$binary" | tr -d ' \n')" = 7f454c460201
+          test "$(od -An -tx1 -j18 -N2 "docker/$binary" | tr -d ' \n')" = {{ docker_platform.machine }}
+        done
+        export PATH="{{ docker_payload }}/docker:$PATH"
+        docker/dockerd --version | grep -F '29.9.3'
+        docker/dockerd --validate --config-file daemon.json
+      args:
+        chdir: "{{ docker_payload }}"
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 使用独立 RPM 数据库检查随包签名
+      ansible.builtin.shell: |
+        set -euo pipefail
+        database=$(mktemp -d /usr/lib/sysimage/rpm/ansible-docker-check.XXXXXX)
+        trap 'rm -rf -- "$database"' EXIT
+        restorecon -RF "$database"
+        rpm --dbpath "$database" --initdb
+        rpmkeys --dbpath "$database" --import RPM-GPG-KEY-Rocky-10
+        rpmkeys --dbpath "$database" --checksig rpms/*.rpm
+        for file in rpms/*.rpm; do
+          case "$(rpm -qp --qf '%{ARCH}' "$file")" in {{ ansible_facts.architecture }}|noarch) ;; *) echo "RPM 架构错误 $file" >&2; exit 1 ;; esac
+        done
+      args:
+        chdir: "{{ docker_payload }}"
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 导入已校验的 Rocky 10 公钥
+      # Rocky 10 公钥包含 v6 packet，旧 gpg 无法供 rpm_key 解析。
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if rpmkeys --checksig rpms/*.rpm > /dev/null 2>&1; then exit 0; fi
+        rpmkeys --import RPM-GPG-KEY-Rocky-10
+        rpmkeys --checksig rpms/*.rpm
+        echo imported
+      args:
+        chdir: "{{ docker_payload }}"
+        executable: /bin/bash
+      register: docker_key
+      changed_when: "'imported' in docker_key.stdout_lines"
+
+    - name: 检查离线模块与目标内核匹配
+      ansible.builtin.shell: |
+        set -euo pipefail
+        missing=false
+        for module in overlay br_netfilter nf_tables; do
+          if ! modprobe -n "$module" > /dev/null 2>&1; then missing=true; fi
+        done
+        if "$missing"; then
+          kernel=$(cat kernel-version)
+          [[ "$kernel" =~ ^[0-9][a-zA-Z0-9._+-]+$ ]] || { echo '离线模块版本非法' >&2; exit 1; }
+          test "$kernel" = "$(uname -r)" || { echo "离线模块与目标内核版本不匹配：$kernel / $(uname -r)，停止安装，不升级内核" >&2; exit 1; }
+          printf 'kernel-modules-extra-%s\n' "$kernel"
+        fi
+      args:
+        chdir: "{{ docker_payload }}"
+        executable: /bin/bash
+      register: docker_kernel
+      changed_when: false
+
+    - name: 配置仅本地且检查签名的 DNF
+      ansible.builtin.copy:
+        dest: "{{ docker_stage }}/dnf.conf"
+        content: |
+          [main]
+          gpgcheck=1
+          localpkg_gpgcheck=1
+          reposdir=/dev/null
+          plugins=0
+          install_weak_deps=False
+          [docker-offline]
+          name=Docker offline dependencies
+          baseurl=file://{{ docker_payload }}
+          enabled=1
+          gpgcheck=1
+          gpgkey=file://{{ docker_payload }}/RPM-GPG-KEY-Rocky-10
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: 在服务变更前检查本地依赖事务
+      ansible.builtin.shell: |
+        set -euo pipefail
+        dnf --config={{ docker_stage }}/dnf.conf --noplugins '--disablerepo=*' --enablerepo=docker-offline \
+          --setopt=localpkg_gpgcheck=1 --setopt=install_weak_deps=False --setopt=tsflags=test -y \
+          install {{ (docker_dependency_roots + docker_kernel.stdout_lines) | map('quote') | join(' ') }}
+      args:
+        chdir: "{{ docker_payload }}"
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 离线安装网络工具与硬依赖
+      ansible.builtin.dnf:
+        name: "{{ docker_dependency_roots + docker_kernel.stdout_lines }}"
+        state: present
+        conf_file: "{{ docker_stage }}/dnf.conf"
+        disablerepo: '*'
+        enablerepo: docker-offline
+        disable_plugin: '*'
+        disable_gpg_check: false
+        install_weak_deps: false
+        update_cache: false
+
+    - name: 检查 iptables nft 后端及磁盘条件
+      ansible.builtin.shell: |
+        set -euo pipefail
+        iptables --version | grep -F nf_tables
+        nft --version
+        modprobe overlay
+        modprobe br_netfilter
+        modprobe nf_tables
+        test "$(df -Pk /data 2>/dev/null | awk 'NR==2 {print $4}')" -ge 1048576 || {
+          test ! -e /data && test "$(df -Pk / | awk 'NR==2 {print $4}')" -ge 1048576
+        }
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 创建默认 socket 系统组
+      ansible.builtin.group:
+        name: docker
+        system: true
+
+    - name: 在写入前记录本次获准管理的文件摘要
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {
+          # 保留前次中断已获准的摘要，避免换包后再次中断无法恢复。
+          if test -f pending.sha256; then cat pending.sha256; fi
+          for binary in {{ docker_binaries | join(' ') }}; do
+            digest=$(sha256sum "{{ docker_payload }}/docker/$binary")
+            printf '%s  /usr/local/bin/%s\n' "${digest%% *}" "$binary"
+          done
+          digest=$(sha256sum "{{ docker_payload }}/docker.service")
+          printf '%s  /etc/systemd/system/docker.service\n' "${digest%% *}"
+        } | sort -u > pending.next
+        chmod 0600 pending.next
+        mv pending.next pending.sha256
+      args:
+        chdir: "{{ docker_stage }}"
+        executable: /bin/bash
+      changed_when: false
+
+    - name: 安装静态二进制，比较内容而非 creates
+      ansible.builtin.copy:
+        src: "{{ docker_payload }}/docker/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ docker_binaries }}"
+      notify: 重启 Docker
+
+    - name: 创建配置和数据目录，不迁移已有数据
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: /etc/docker
+          mode: '0755'
+        - path: /data/docker
+          mode: '0710'
+
+    - name: 查看已有 daemon 配置
+      ansible.builtin.command: cat /etc/docker/daemon.json
+      register: docker_existing_config
+      changed_when: false
+      failed_when: docker_existing_config.rc not in [0, 1]
+
+    - name: 显示接管前的配置内容
+      ansible.builtin.debug:
+        var: docker_existing_config.stdout
+      when: docker_existing_config.rc == 0
+
+    - name: 为自定义数据目录设置与默认目录相同的 SELinux 规则
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if semanage fcontext -l | grep -Fx '/data/docker = /var/lib/docker' > /dev/null; then exit 0; fi
+        semanage fcontext -a -e /var/lib/docker /data/docker
+        echo added
+      args:
+        executable: /bin/bash
+      register: docker_selinux_rule
+      changed_when: "'added' in docker_selinux_rule.stdout_lines"
+
+    - name: 应用 SELinux 文件标签
+      ansible.builtin.command: >-
+        restorecon -RFv /data/docker
+        {% for binary in docker_binaries %}/usr/local/bin/{{ binary }} {% endfor %}
+      register: docker_labels
+      changed_when: docker_labels.stdout | length > 0
+
+    - name: 校验后接管 daemon 配置并备份旧文件
+      ansible.builtin.copy:
+        src: "{{ docker_payload }}/daemon.json"
+        dest: /etc/docker/daemon.json
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
+        backup: true
+        validate: /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/local/bin/dockerd --validate --config-file %s
+      notify: 重启 Docker
+
+    - name: 安装唯一 Docker unit
+      ansible.builtin.copy:
+        src: "{{ docker_payload }}/docker.service"
+        dest: /etc/systemd/system/docker.service
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
+      notify:
+        - 重新加载 systemd
+        - 重启 Docker
+
+    - name: 检查 systemd unit
+      ansible.builtin.command: systemd-analyze verify /etc/systemd/system/docker.service
+      changed_when: false
+
+    - name: 记录本示例管理的文件摘要
+      ansible.builtin.shell: |
+        set -euo pipefail
+        sha256sum {% for binary in docker_binaries %}/usr/local/bin/{{ binary }} {% endfor %}/etc/systemd/system/docker.service > managed.next
+        if test -f managed.sha256 && cmp -s managed.next managed.sha256; then rm managed.next; else mv managed.next managed.sha256; echo updated; fi
+        rm -f pending.sha256
+      args:
+        chdir: "{{ docker_stage }}"
+        executable: /bin/bash
+      register: docker_managed
+      changed_when: "'updated' in docker_managed.stdout_lines"
+
+    - name: 应用必要的服务变更
+      ansible.builtin.meta: flush_handlers
+
+    - name: 启用并启动 Docker
+      ansible.builtin.systemd_service:
+        name: docker.service
+        enabled: true
+        state: started
+
+    - name: 检查 Docker socket 和 SELinux 状态
+      ansible.builtin.shell: |
+        set -euo pipefail
+        /usr/local/bin/docker version
+        /usr/local/bin/docker info
+        test "$(/usr/local/bin/docker info --format '{% raw %}{{.DockerRootDir}}{% endraw %}')" = /data/docker
+        test "$(getenforce)" = Enforcing
+        parent=$(systemctl show docker.service -p MainPID --value)
+        pgrep -P "$parent" -x containerd
+        test -S /var/run/docker.sock
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+  handlers:
+    - name: 重新加载 systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: 重启 Docker
+      ansible.builtin.systemd_service:
+        name: docker.service
+        state: restarted
