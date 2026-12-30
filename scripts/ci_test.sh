@@ -48,7 +48,8 @@ printf '%s\n' sudo >> "$TEST_RECORD/order"
 printf '%s\n' "$@" > "$TEST_RECORD/sudo"
 # 模拟 sudo 清空调用者环境，仅保留测试夹具所需变量。
 exec /usr/bin/env -i TEST_REPO="$TEST_REPO" TEST_RECORD="$TEST_RECORD" \
-    TEST_STAGE_STATUS="${TEST_STAGE_STATUS:-0}" TEST_FAIL_STAGE="${TEST_FAIL_STAGE:-}" "$@"
+    TEST_STAGE_STATUS="${TEST_STAGE_STATUS:-0}" TEST_FAIL_STAGE="${TEST_FAIL_STAGE:-}" \
+    TEST_OVERLAP="${TEST_OVERLAP:-}" TEST_SIGNAL="${TEST_SIGNAL:-}" "$@"
 STUB
 for stage in lint test test-integration; do
     cat > "$repo/scripts/$stage.sh" <<'STUB'
@@ -58,6 +59,31 @@ set -euo pipefail
 stage=${0##*/}
 stage=${stage%.sh}
 printf '%s\n' "$stage" >> "$TEST_RECORD/order"
+printf '%s\n' "$stage output"
+: > "$TEST_RECORD/started-$stage"
+trap 'sleep 0.1; touch "$TEST_RECORD/finished-$stage"' EXIT
+trap 'touch "$TEST_RECORD/signaled-$stage"; exit 143' TERM
+if [[ -n "${TEST_SIGNAL:-}" ]]; then
+    if [[ "$stage" == test-integration ]]; then
+        # 模拟必须等独立测试进程清理，禁止向整个进程组发信号。
+        bash -c 'sleep 0.5; touch "$TEST_RECORD/child-cleaned"' &
+        child=$!
+        trap 'touch "$TEST_RECORD/signaled-$stage"; wait "$child"; exit 143' TERM
+        wait "$child"
+    else
+        sleep 0.5
+    fi
+fi
+if [[ -n "${TEST_OVERLAP:-}" ]]; then
+    for other in lint test test-integration; do
+        attempts=0
+        until [[ -e "$TEST_RECORD/started-$other" ]]; do
+            attempts=$((attempts + 1))
+            if (( attempts > 100 )); then printf '%s\n' 'stages did not overlap' >&2; exit 92; fi
+            sleep 0.02
+        done
+    done
+fi
 if [[ "$stage" == test-integration ]]; then
     for variable in GITHUB_ACTIONS GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE \
         IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY BMC_DISTRO_IMAGES BMC_RUNC_CACHE_DIR BMC_IMAGE_CACHE_DIR; do
@@ -71,7 +97,7 @@ chmod +x "$work/tools/"*
 run() {
     local expected=$1 status=0
     shift
-    rm -f "$TEST_RECORD/sudo" "$TEST_RECORD/env"
+    rm -f "$TEST_RECORD/"*
     : > "$TEST_RECORD/order"
     (cd "$work" && /bin/bash "$repo/scripts/ci.sh" "$@") > "$work/output" 2>&1 || status=$?
     if [[ "$status" != "$expected" ]]; then
@@ -80,33 +106,71 @@ run() {
     fi
 }
 
+check_order() {
+    [[ "$(< "$TEST_RECORD/order")" == config* ]]
+    sort "$work/expected" > "$work/expected-sorted"
+    sort "$TEST_RECORD/order" > "$work/order-sorted"
+    cmp "$work/expected-sorted" "$work/order-sorted"
+}
+check_finished() {
+    for stage in lint test test-integration; do
+        [[ -e "$TEST_RECORD/finished-$stage" ]]
+        grep -q "$stage output" "$work/output"
+    done
+}
+
+# 三阶段实际重叠，全部退出和清理后才能返回。
+TEST_OS=Linux TEST_UID=0 TEST_OVERLAP=1 run 0
+check_finished
+
 # root 和 Darwin 直接调用，异目录及含空格路径也保持仓库根目录。
 for platform in Linux Darwin; do
     TEST_OS=$platform TEST_UID=0 run 0
     printf '%s\n' config lint test test-integration > "$work/expected"
-    cmp "$work/expected" "$TEST_RECORD/order"
+    check_order
     [[ ! -e "$TEST_RECORD/sudo" ]]
     for phase in 配置 静态 单元 集成; do grep -q "$phase" "$work/output"; done
 done
 TEST_OS=Darwin TEST_UID=1000 run 0
-cmp "$work/expected" "$TEST_RECORD/order"
+check_order
 [[ ! -e "$TEST_RECORD/sudo" ]]
 
-# 每个检查阶段失败后停止，保留原始退出码。
-for stage in config lint test test-integration; do
-    if [[ "$stage" == config ]]; then
-        TEST_CONFIG_STATUS=23 run 23
-    else
-        TEST_FAIL_STAGE=$stage TEST_STAGE_STATUS=24 run 24
-    fi
-    case "$stage" in
-        config) printf '%s\n' config ;;
-        lint) printf '%s\n' config lint ;;
-        test) printf '%s\n' config lint test ;;
-        test-integration) printf '%s\n' config lint test 'go GOPATH' 'go GOMODCACHE' 'go GOCACHE' sudo test-integration ;;
-    esac > "$work/expected"
-    cmp "$work/expected" "$TEST_RECORD/order"
+# 配置失败不得启动阶段；任一阶段失败仍须等全部阶段清理并保留退出码。
+TEST_CONFIG_STATUS=23 run 23
+printf '%s\n' config > "$work/expected"
+check_order
+for stage in lint test test-integration; do
+    TEST_OS=Linux TEST_UID=0 TEST_OVERLAP=1 TEST_FAIL_STAGE=$stage TEST_STAGE_STATUS=24 run 24
+    printf '%s\n' config lint test test-integration > "$work/expected"
+    check_order
+    check_finished
     grep -q '失败' "$work/output"
+    if grep -q '检查通过' "$work/output"; then exit 1; fi
+done
+
+# 只向 CI 发送 TERM/INT，CI 必须通知各阶段并等清理完成。
+for signal in TERM INT; do
+    rm -f "$TEST_RECORD/"*
+    # 作业控制保留后台 CI 的 SIGINT 处理能力。
+    set -m
+    TEST_OS=Linux TEST_UID=0 TEST_SIGNAL=1 /bin/bash "$repo/scripts/ci.sh" > "$work/output" 2>&1 &
+    ci_pid=$!
+    set +m
+    for stage in lint test test-integration; do
+        attempts=0
+        until [[ -e "$TEST_RECORD/started-$stage" ]]; do
+            attempts=$((attempts + 1))
+            if (( attempts > 200 )); then kill -TERM "$ci_pid"; wait "$ci_pid" || true; exit 1; fi
+            sleep 0.01
+        done
+    done
+    kill -"$signal" "$ci_pid"
+    status=0
+    wait "$ci_pid" || status=$?
+    if [[ "$signal" == TERM ]]; then [[ "$status" == 143 ]]; else [[ "$status" == 130 ]]; fi
+    check_finished
+    [[ -e "$TEST_RECORD/child-cleaned" ]]
+    for stage in lint test test-integration; do [[ -e "$TEST_RECORD/signaled-$stage" ]]; done
 done
 run 1 --unknown
 [[ ! -s "$TEST_RECORD/order" ]]
@@ -117,7 +181,7 @@ GITHUB_ACTIONS=true GOSUMDB= GOPROXY='https://proxy.example,direct' \
     IMAGE_TAR='image with spaces.tar' BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io \
     BMC_DISTRO_IMAGES='distro images' BMC_RUNC_CACHE_DIR='/runner/runc cache' BMC_IMAGE_CACHE_DIR='/runner/images' run 0
 printf '%s\n' config lint test 'go GOPATH' 'go GOMODCACHE' 'go GOCACHE' sudo test-integration > "$work/expected"
-cmp "$work/expected" "$TEST_RECORD/order"
+check_order
 printf '%s\n' GITHUB_ACTIONS=true GOSUMDB= GOPROXY=https://proxy.example,direct \
     'GOPATH=/runner/go path' 'GOMODCACHE=/runner/module cache' 'GOCACHE=/runner/build cache' \
     'IMAGE_TAR=image with spaces.tar' BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io \
