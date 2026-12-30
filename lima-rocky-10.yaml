@@ -1,0 +1,24 @@
+minimumLimaVersion: 2.0.0
+arch: null
+vmType: vz
+cpus: 4
+memory: 2GiB
+disk: 10GiB
+param:
+  project: ""
+mounts:
+  - location: "{{.Param.project}}"
+    mountPoint: /mnt/bmc
+    writable: true
+mountTypesUnsupported: [9p]
+containerd:
+  system: false
+  user: false
+
+images:
+# Fallback to the latest release image.
+# Hint: run `limactl prune` to invalidate the cache
+- location: https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2
+  arch: x86_64
+- location: https://dl.rockylinux.org/pub/rocky/10/images/aarch64/Rocky-10-GenericCloud-Base.latest.aarch64.qcow2
+  arch: aarch64
