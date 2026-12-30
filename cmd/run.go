@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -157,6 +158,10 @@ func executeRun(
 		cmd.InOrStdin(),
 		lease,
 	)
+	// Wait 已返回；显式解锁，避免并发 fork 尚未 exec 的副本延长租约。
+	if err = syscall.Flock(int(lease.Fd()), syscall.LOCK_UN); err != nil {
+		return errors.Wrap(errors.Join(runErr, err))
+	}
 	_ = lease.Close()
 	return finishContainer(dataRoot, bundle, bin, autoRemove, runErr)
 }
