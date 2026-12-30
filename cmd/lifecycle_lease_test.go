@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/exfly/bmc/cmd"
+	"github.com/exfly/bmc/pkg/errors"
 
 	"github.com/stretchr/testify/require"
 )
@@ -68,7 +69,8 @@ exit 1
 		}
 		stat, err := exec.Command("ps", "-o", "stat=", "-p", strings.TrimSpace(string(pid))).CombinedOutput()
 		if err != nil {
-			if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 && len(strings.TrimSpace(string(stat))) == 0 {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && exit.ExitCode() == 1 && len(strings.TrimSpace(string(stat))) == 0 {
 				return true
 			}
 			t.Logf("check runtime process state: %v: %s", err, stat)
