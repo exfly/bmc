@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fail() { printf '[ansible-docker] %s\n' "$*" >&2; exit 1; }
+log() { printf '[ansible-docker] %s\n' "$*"; }
+root=$(cd "$(dirname "$0")" && pwd -P)
+project=$(cd "$root/../.." && pwd -P)
+version=29.9.3
+# 清华 HTTPS 下载内容的固定摘要，非 Docker 官方签名或独立来源证明。
+key_checksum=7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831
+source=https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable
+
+check_prerequisites() {
+    [[ $# -eq 0 ]] || fail 'package.sh 只接受零参数'
+    case "$(uname -m)" in
+        x86_64|amd64)
+            arch=amd64; rpm_arch=x86_64; machine_expected=3e00
+            checksum=3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973 ;;
+        aarch64|arm64)
+            arch=arm64; rpm_arch=aarch64; machine_expected=b700
+            checksum=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2 ;;
+        *) fail '不支持的宿主架构' ;;
+    esac
+    for tool in docker curl shasum tar od plutil; do command -v "$tool" > /dev/null || fail "缺少工具：$tool"; done
+    docker info > /dev/null || fail 'Docker daemon 不可用'
+    docker buildx version > /dev/null || fail '缺少 Docker Buildx'
+    for directory in "$root/artifacts" "$root/artifacts/$arch"; do
+        [[ ! -L "$directory" && ( ! -e "$directory" || -d "$directory" ) ]] || fail "产物目录不能是符号链接或普通文件：$directory"
+    done
+    destination="$root/artifacts/$arch"
+    products=("bmc-$arch" "ansible-runtime-$arch.tar" "rocky-deps" "docker-offline-$version-$arch.tar.gz")
+    for name in "${products[@]}"; do
+        file="$destination/$name"
+        [[ ! -L "$file" ]] || fail "拒绝产物符号链接：$file"
+        if [[ "$name" == rocky-deps ]]; then
+            [[ ! -e "$file" || -d "$file" ]] || fail "产物必须是目录：$file"
+        else
+            [[ ! -e "$file" || -f "$file" ]] || fail "产物必须是普通文件：$file"
+        fi
+    done
+    mkdir -p "$destination"
+}
+
+build_bmc() {
+    log "构建 bmc arch=$arch"
+    bash "$project/scripts/build.sh" "build-$arch" --set "build-$arch.output=type=local,dest=$work/bmc" || fail 'bmc 构建失败'
+    local binary="$work/bmc/bmc-$arch"
+    [[ -f "$binary" && ! -L "$binary" && -x "$binary" &&
+       "$(od -An -tx1 -N6 "$binary" | tr -d ' \n')" == 7f454c460201 &&
+       "$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')" == "$machine_expected" ]] || fail 'bmc 必须是对应架构的 Linux ELF'
+    mv "$binary" "$staging/bmc-$arch"
+}
+
+prepare_rpms() {
+    log "准备 Rocky 10 RPM arch=$arch"
+    deps="$staging/rocky-deps"
+    mkdir -p "$deps/rpms"
+    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i ${DOCKER_REGISTRY:-docker.1ms.run}/library/rockylinux:10.3 bash -s -- "$rpm_arch" <<'SH' || fail 'Rocky RPM 准备失败'
+set -euo pipefail
+arch=$1
+releasever=$(rpm -q --qf '%{VERSION}' rocky-release)
+[[ "$releasever" =~ ^10\.[0-9]+$ ]] || { echo "Rocky 10 版本非法：$releasever" >&2; exit 1; }
+echo "准备 Rocky $releasever RPM 源 arch=$arch"
+# 仅修改一次性容器；不读取 Docker 宿主内核，也不连接目标 VM。
+rm -f /etc/yum.repos.d/*.repo
+for repository in BaseOS AppStream CRB extras; do
+    cat >> /etc/yum.repos.d/offline.repo <<EOF
+[offline-$repository]
+name=Rocky $releasever $repository
+baseurl=https://mirrors.aliyun.com/rockylinux/$releasever/$repository/\$basearch/os/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10
+sslverify=1
+EOF
+done
+dnf --setopt=install_weak_deps=False -y install dnf-plugins-core createrepo_c
+kernel=$(dnf -q repoquery --arch="$arch" --latest-limit=1 --qf '%{version}-%{release}.%{arch}' kernel-modules-extra)
+[[ "$kernel" =~ ^[0-9][a-zA-Z0-9._+-]+$ ]] || { echo '无法选择唯一的 Rocky 内核模块版本' >&2; exit 1; }
+dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir=/out/rpms \
+    iptables-nft nftables iproute kmod policycoreutils-python-utils "kernel-modules-extra-$kernel"
+cp /etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10 /out/
+for rpm in /out/rpms/*.rpm; do
+    signature=$(LC_ALL=C rpmkeys --checksig "$rpm")
+    [[ "$signature" == *': digests signatures OK' ]] || { echo "RPM 签名检查失败：$rpm" >&2; exit 1; }
+done
+printf '%s\n' "$kernel" > /out/kernel-version
+printf 'rocky=%s\narch=%s\n' "$releasever" "$arch" > /out/metadata
+rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' /out/rpms/*.rpm | sort > /out/packages.txt
+createrepo_c /out
+SH
+    printf '%s  %s\n' "$key_checksum" "$deps/RPM-GPG-KEY-Rocky-10" | shasum -a 256 -c - || fail 'Rocky 公钥校验失败'
+    for package in iptables-nft nftables kernel-modules-extra; do
+        compgen -G "$deps/rpms/$package-*.$rpm_arch.rpm" > /dev/null || fail "缺少 $package 离线 RPM"
+    done
+    for rpm in "$deps/rpms/"*.rpm; do
+        [[ -f "$rpm" && ! -L "$rpm" ]] || fail 'RPM 必须是普通文件'
+        case "$rpm" in *."$rpm_arch".rpm|*.noarch.rpm) ;; *) fail "RPM 架构错误：$rpm" ;; esac
+    done
+    for file in kernel-version metadata packages.txt repodata/repomd.xml; do
+        [[ -s "$deps/$file" && ! -L "$deps/$file" ]] || fail "RPM 材料缺失：$file"
+    done
+}
+
+build_runtime() {
+    log "构建 Ansible runtime arch=$arch"
+    local image="bmc-ansible-docker:$version-$arch" runtime="$staging/ansible-runtime-$arch.tar" manifest config
+    # runtime Dockerfile 无 COPY；只送入 Dockerfile，避免上传离线大包。
+    docker build --platform "linux/$arch" -t "$image" - < "$root/Dockerfile" || fail 'runtime 构建失败'
+    docker save --output "$runtime" "$image" || fail 'runtime 保存失败'
+    tar -tf "$runtime" > /dev/null || fail 'runtime tar 归档损坏'
+    manifest=$(tar -xOf "$runtime" manifest.json) || fail 'runtime 缺少 manifest.json'
+    manifest="{\"manifest\":$manifest}"
+    [[ "$(printf '%s' "$manifest" | plutil -extract manifest raw -expect array -o - -)" == 1 ]] || fail 'runtime 必须包含单个 Docker save manifest'
+    config=$(printf '%s' "$manifest" | plutil -extract manifest.0.Config raw -expect string -o - -) || fail 'runtime manifest 缺少 config'
+    [[ "$config" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "/$config/" != *'/../'* ]] || fail 'runtime config 路径非法'
+    config=$(tar -xOf "$runtime" "$config") || fail 'runtime 缺少 config 文件'
+    [[ "$(printf '%s' "$config" | plutil -extract os raw -expect string -o - -)" == linux &&
+       "$(printf '%s' "$config" | plutil -extract architecture raw -expect string -o - -)" == "$arch" ]] || fail "runtime config 必须是 Linux/$arch"
+}
+
+package_docker() {
+    log "下载 Docker version=$version arch=$arch"
+    mkdir -m 0700 "$work/bundle" "$work/check"
+    local archive="docker-$version.tgz" member entry binary magic machine file
+    curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 240 --retry 2 \
+        --output "$work/bundle/$archive" "${source%/}/$rpm_arch/$archive" || fail 'Docker 下载失败'
+    printf '%s  %s\n' "$checksum" "$work/bundle/$archive" | shasum -a 256 -c - || fail 'Docker 校验失败'
+    local binaries='containerd containerd-shim-runc-v2 ctr docker docker-init docker-proxy dockerd runc'
+    # 只接受已知文件，不解压路径穿越、符号链接或额外内容。
+    tar -tzf "$work/bundle/$archive" > "$work/members" || fail 'Docker 归档损坏'
+    while IFS= read -r member; do
+        case " $binaries " in *" ${member#docker/} "*) [[ "$member" == docker/* ]] || fail '非法归档路径' ;; *) [[ "$member" == docker/ ]] || fail "未知归档成员：$member" ;; esac
+    done < "$work/members"
+    [[ $(wc -l < "$work/members") -eq 9 ]] || fail 'Docker 二进制数量错误'
+    tar -tvzf "$work/bundle/$archive" | while IFS= read -r entry; do
+        case "${entry:0:1}" in -|d) ;; *) fail 'Docker 归档只允许普通文件和目录' ;; esac
+    done
+    tar -xzf "$work/bundle/$archive" -C "$work/check" || fail 'Docker 解压失败'
+    for binary in $binaries; do
+        file="$work/check/docker/$binary"
+        [[ -f "$file" && ! -L "$file" && -x "$file" ]] || fail "缺少 Docker 二进制：$binary"
+        magic=$(od -An -tx1 -N6 "$file" | tr -d ' \n')
+        machine=$(od -An -tx1 -j18 -N2 "$file" | tr -d ' \n')
+        [[ "$magic" == 7f454c460201 && "$machine" == "$machine_expected" ]] || fail "Docker 二进制架构错误：$binary"
+    done
+    cp "$root/files/docker.service" "$root/files/daemon.json" "$work/bundle/"
+    cp "$deps/"{RPM-GPG-KEY-Rocky-10,kernel-version,packages.txt} "$work/bundle/"
+    cp -R "$deps/rpms" "$deps/repodata" "$work/bundle/"
+    printf 'version=%s\narch=%s\nos=rocky\nos_major=10\n' "$version" "$arch" > "$work/bundle/metadata"
+    (cd "$work/bundle"; shasum -a 256 "$archive" docker.service daemon.json metadata RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms/*.rpm repodata/* > SHA256SUMS)
+    tar -czf "$staging/docker-offline-$version-$arch.tar.gz" -C "$work/bundle" .
+}
+
+main() {
+    check_prerequisites "$@"
+    work=$(mktemp -d "$root/artifacts/.ansible-docker.XXXXXX")
+    staging="$work/ready"
+    mkdir "$staging" "$work/previous"
+    publishing=false
+    published=()
+    cleanup() {
+        local status=$? name
+        trap - EXIT
+        if "$publishing"; then
+            for name in "${published[@]}"; do
+                if [[ -e "$work/previous/$name" ]]; then
+                    rm -rf -- "$destination/$name"
+                    mv "$work/previous/$name" "$destination/$name" || exit 1
+                elif [[ ! -e "$staging/$name" ]]; then
+                    rm -rf -- "$destination/$name"
+                fi
+            done
+        fi
+        rm -rf -- "$work"
+        exit "$status"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    build_bmc
+    prepare_rpms
+    build_runtime
+    package_docker
+    # 所有检查通过才替换；发布中途失败时还原已经替换的材料。
+    check_prerequisites
+    publishing=true
+    for name in "${products[@]}"; do
+        published+=("$name")
+        if [[ -e "$destination/$name" ]]; then mv "$destination/$name" "$work/previous/$name"; fi
+        mv "$staging/$name" "$destination/$name"
+    done
+    publishing=false
+    log "完成 version=$version arch=$arch output=$destination"
+}
+main "$@"

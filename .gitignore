@@ -20,3 +20,13 @@
 bmc-*
 
 CLAUDE.md
+
+/example/ansible-docker/files/rocky-deps/
+/example/ansible-docker/files/docker-offline-*.tar.gz
+/example/ansible-docker/files/ansible-runtime-*.tar
+/example/ansible-docker/artifacts/*
+!/example/ansible-docker/artifacts/amd64/
+!/example/ansible-docker/artifacts/arm64/
+/example/ansible-docker/artifacts/amd64/*
+/example/ansible-docker/artifacts/arm64/*
+!/example/ansible-docker/artifacts/*/.gitkeep
