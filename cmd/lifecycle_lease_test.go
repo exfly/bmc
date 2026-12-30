@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestLifecycleRuntimeKeepsLeaseAfterBMCExit(t *testing.T) {
 	release := filepath.Join(directory, "release")
 	finished := filepath.Join(directory, "finished")
 	bin := fixedRuntime(t, `if [ "$3" = run ]; then
- touch '`+ready+`'
+ echo $$ > '`+ready+`'
  while [ ! -f '`+release+`' ]; do sleep 0.02; done
  touch '`+finished+`'
  exit 0
@@ -60,6 +61,27 @@ fi
 echo 'container does not exist' >&2
 exit 1
 `)
+	runtimeExited := func() bool {
+		pid, err := os.ReadFile(ready)
+		if err != nil || strings.TrimSpace(string(pid)) == "" {
+			return false
+		}
+		stat, err := exec.Command("ps", "-o", "stat=", "-p", strings.TrimSpace(string(pid))).CombinedOutput()
+		if err != nil {
+			if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 && len(strings.TrimSpace(string(stat))) == 0 {
+				return true
+			}
+			t.Logf("check runtime process state: %v: %s", err, stat)
+			return false
+		}
+		return strings.HasPrefix(strings.TrimSpace(string(stat)), "Z")
+	}
+	require.False(t, runtimeExited(), "missing PID file must not mean runtime exited")
+	for _, pid := range []string{"", "invalid-pid"} {
+		require.NoError(t, os.WriteFile(ready, []byte(pid), 0600))
+		require.False(t, runtimeExited(), "invalid PID %q must not mean runtime exited", pid)
+	}
+	require.NoError(t, os.Remove(ready))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	process := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLifecycleRuntimeKeepsLeaseAfterBMCExit$")
@@ -77,7 +99,7 @@ exit 1
 		_ = process.Wait()
 		require.Eventually(
 			t,
-			func() bool { _, err := os.Stat(finished); return err == nil },
+			runtimeExited,
 			3*time.Second,
 			10*time.Millisecond,
 		)
@@ -90,17 +112,16 @@ exit 1
 	)
 	require.NoError(t, process.Process.Kill())
 	require.Error(t, process.Wait())
+	require.NoFileExists(t, finished)
+	require.False(t, runtimeExited(), "runtime waiting for release must not be treated as exited")
 	// BMC 已退出，但 runc 仍在启动。运行时持有租约，不能提前清理 bundle。
 	deps := cmd.RunDependencies{Runtime: func(string) (string, error) { return bin, nil }}
 	_, err := lifecycleCLI(t, deps, root, "rm", filepath.Base(bundle))
 	require.ErrorContains(t, err, "active")
 	require.NoError(t, os.WriteFile(release, nil, 0600))
-	require.Eventually(
-		t,
-		func() bool { active, errInner := cmd.RunnerActive(bundle); return errInner == nil && !active },
-		3*time.Second,
-		10*time.Millisecond,
-	)
+	// 不轮询获取 lease，避免检查本身短暂持锁；等待孤儿进程退出或变为僵尸。
+	require.Eventually(t, runtimeExited, 3*time.Second, 10*time.Millisecond)
+	require.FileExists(t, finished, "runtime must finish before removal")
 	_, err = lifecycleCLI(t, deps, root, "rm", filepath.Base(bundle))
 	require.NoError(t, err)
 }
