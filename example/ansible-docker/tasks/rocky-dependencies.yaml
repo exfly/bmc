@@ -1,0 +1,198 @@
+---
+- name: 检查 Rocky 前置工具和冲突包
+  ansible.builtin.shell: |
+    set -euo pipefail
+    for tool in rpm rpmkeys dnf getenforce setenforce modprobe; do
+      command -v "$tool" || { echo "缺少工具：$tool" >&2; exit 1; }
+    done
+    packages=$(rpm -qa --qf '%{NAME}\n')
+    if printf '%s\n' "$packages" | grep -E '^(docker.*|moby.*|containerd.*)$' > /dev/null; then
+      echo '已有 Docker/containerd 系统包' >&2; exit 1
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: 上传 Rocky 独立离线归档
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/artifacts/{{ docker_arch }}/rocky-deps-10-{{ docker_arch }}.tar.gz"
+    dest: "{{ docker_stage }}/rocky-bundle.tar.gz"
+    owner: root
+    group: root
+    mode: '0600'
+  register: rocky_uploaded
+
+- name: 按 Rocky 归档内容隔离材料
+  ansible.builtin.set_fact:
+    rocky_payload: "{{ docker_stage }}/rocky-payload-{{ rocky_uploaded.checksum }}"
+
+- name: 创建本次 Rocky 归档目录
+  ansible.builtin.file:
+    path: "{{ rocky_payload }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: 展开 Rocky 本地材料
+  ansible.builtin.unarchive:
+    src: "{{ docker_stage }}/rocky-bundle.tar.gz"
+    dest: "{{ rocky_payload }}"
+    remote_src: true
+    owner: root
+    group: root
+
+- name: 检查 Rocky 全部材料摘要和公钥
+  ansible.builtin.shell: |
+    set -euo pipefail
+    sha256sum -c SHA256SUMS
+    echo '7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831  RPM-GPG-KEY-Rocky-10' | sha256sum -c -
+    for package in iptables-nft nftables kernel-modules-extra; do
+      compgen -G "rpms/$package-*.{{ ansible_facts.architecture }}.rpm" > /dev/null || {
+        echo "缺少 $package 离线 RPM" >&2; exit 1;
+      }
+    done
+    for file in kernel-version packages.txt repodata/repomd.xml; do
+      test -s "$file" && test ! -L "$file" || { echo "Rocky 材料缺失：$file" >&2; exit 1; }
+    done
+  args:
+    chdir: "{{ rocky_payload }}"
+    executable: /bin/bash
+  changed_when: false
+
+- name: 使用独立 RPM 数据库检查随包签名
+  ansible.builtin.shell: |
+    set -euo pipefail
+    database=$(mktemp -d /usr/lib/sysimage/rpm/ansible-docker-check.XXXXXX)
+    trap 'rm -rf -- "$database"' EXIT
+    rpm --dbpath "$database" --initdb
+    rpmkeys --dbpath "$database" --import RPM-GPG-KEY-Rocky-10
+    rpmkeys --dbpath "$database" --checksig rpms/*.rpm
+    for file in rpms/*.rpm; do
+      case "$(rpm -qp --qf '%{ARCH}' "$file")" in {{ ansible_facts.architecture }}|noarch) ;; *) echo "RPM 架构错误 $file" >&2; exit 1 ;; esac
+    done
+  args:
+    chdir: "{{ rocky_payload }}"
+    executable: /bin/bash
+  changed_when: false
+
+- name: 导入已校验的 Rocky 10 公钥
+  # Rocky 10 公钥包含 v6 packet，旧 gpg 无法供 rpm_key 解析。
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if rpmkeys --checksig rpms/*.rpm > /dev/null 2>&1; then exit 0; fi
+    rpmkeys --import RPM-GPG-KEY-Rocky-10
+    rpmkeys --checksig rpms/*.rpm
+    echo imported
+  args:
+    chdir: "{{ rocky_payload }}"
+    executable: /bin/bash
+  register: docker_key
+  changed_when: "'imported' in docker_key.stdout_lines"
+
+- name: 检查离线模块与目标内核匹配
+  ansible.builtin.shell: |
+    set -euo pipefail
+    missing=false
+    for module in overlay br_netfilter nf_tables; do
+      if ! modprobe -n "$module" > /dev/null 2>&1; then missing=true; fi
+    done
+    if "$missing"; then
+      kernel=$(cat kernel-version)
+      [[ "$kernel" =~ ^[0-9][a-zA-Z0-9._+-]+$ ]] || { echo '离线模块版本非法' >&2; exit 1; }
+      test "$kernel" = "$(uname -r)" || { echo "离线模块与目标内核版本不匹配：$kernel / $(uname -r)，停止安装，不升级内核" >&2; exit 1; }
+      printf 'kernel-modules-extra-%s\n' "$kernel"
+    fi
+  args:
+    chdir: "{{ rocky_payload }}"
+    executable: /bin/bash
+  register: docker_kernel
+  changed_when: false
+
+- name: 配置仅本地且检查签名的 DNF
+  ansible.builtin.copy:
+    dest: "{{ docker_stage }}/dnf.conf"
+    content: |
+      [main]
+      gpgcheck=1
+      localpkg_gpgcheck=1
+      reposdir=/dev/null
+      plugins=0
+      install_weak_deps=False
+      [docker-offline]
+      name=Docker offline dependencies
+      baseurl=file://{{ rocky_payload }}
+      enabled=1
+      gpgcheck=1
+      gpgkey=file://{{ rocky_payload }}/RPM-GPG-KEY-Rocky-10
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: 在服务变更前检查本地依赖事务
+  vars:
+    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod]
+  ansible.builtin.shell: |
+    set -euo pipefail
+    transaction=$(LC_ALL=C dnf --config={{ docker_stage }}/dnf.conf --noplugins '--disablerepo=*' --enablerepo=docker-offline \
+      --setopt=localpkg_gpgcheck=1 --setopt=install_weak_deps=False --setopt=tsflags=test -y \
+      install {{ (docker_dependency_roots + docker_kernel.stdout_lines) | map('quote') | join(' ') }}) || {
+        printf '%s\n' "$transaction" >&2; echo '本地依赖事务检查失败' >&2; exit 1;
+      }
+    printf '本地依赖事务预览（基础包变化如下）：\n%s\n' "$transaction"
+    printf '%s\n' "$transaction" | awk -v kernel="$(uname -r)" '
+      /^(Removing|Downgrading|Obsoleting|Replacing)( |:)/ {bad=1}
+      /^[[:space:]]+replacing[[:space:]]/ {bad=1}
+      /^[A-Z][A-Za-z ]*:/ {upgrade=($0 ~ /^Upgrading/)}
+      /^[[:space:]]*kernel([[:space:]-])/ {if (($1 != "kernel-modules" && $1 != "kernel-modules-extra") || $3 "." $2 != kernel || upgrade) bad=1}
+      END {exit bad}
+    ' || { echo '拒绝删除、降级或变更运行内核的依赖事务' >&2; exit 1; }
+  args:
+    chdir: "{{ rocky_payload }}"
+    executable: /bin/bash
+  register: docker_dependency_check
+  changed_when: false
+
+- name: 显示本地依赖事务
+  ansible.builtin.debug:
+    var: docker_dependency_check.stdout_lines
+
+- name: 离线安装网络工具与硬依赖
+  vars:
+    docker_dependency_roots: [iptables-nft, nftables, iproute, kmod]
+  ansible.builtin.dnf:
+    name: "{{ docker_dependency_roots + docker_kernel.stdout_lines }}"
+    state: present
+    conf_file: "{{ docker_stage }}/dnf.conf"
+    disablerepo: '*'
+    enablerepo: docker-offline
+    disable_plugin: '*'
+    disable_gpg_check: false
+    install_weak_deps: false
+    update_cache: false
+
+- name: 持久关闭 Rocky SELinux
+  ansible.builtin.lineinfile:
+    path: /etc/selinux/config
+    regexp: '^SELINUX='
+    line: SELINUX=disabled
+    backup: true
+
+- name: 按实时状态切换 Rocky SELinux
+  ansible.builtin.shell: |
+    set -euo pipefail
+    state=$(getenforce)
+    case "$state" in
+      Enforcing) setenforce 0; echo 'changed: 当前运行切到 Permissive' ;;
+      Permissive|Disabled) echo "当前运行状态 $state" ;;
+      *) echo "未知 SELinux 状态 $state" >&2; exit 1 ;;
+    esac
+    echo '持久配置为 disabled，本次不重启；内核状态变为 Disabled 需要以后重启。此设置降低 SELinux 访问控制保护。'
+  args:
+    executable: /bin/bash
+  register: docker_selinux
+  changed_when: "'changed:' in docker_selinux.stdout"
+
+- name: 说明 Rocky SELinux 无重启变更
+  ansible.builtin.debug:
+    var: docker_selinux.stdout_lines

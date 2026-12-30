@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 command -v ansible-playbook >/dev/null || fail '需要 ansible-playbook'
@@ -42,6 +42,8 @@ cat > "$work/render.yaml" <<'YAML'
   gather_facts: false
   vars:
     source: "{{ lookup('file', playbook) | from_yaml | first }}"
+    ubuntu_tasks: "{{ lookup('file', (playbook | dirname) ~ '/tasks/ubuntu-dependencies.yaml') | from_yaml }}"
+    rocky_tasks: "{{ lookup('file', (playbook | dirname) ~ '/tasks/rocky-dependencies.yaml') | from_yaml }}"
     docker_binaries: [containerd, docker]
     docker_stage: "{{ fixture }}/stage"
     docker_payload: "{{ fixture }}/payload"
@@ -52,7 +54,11 @@ cat > "$work/render.yaml" <<'YAML'
     scripts:
       检查离线模块与目标内核匹配: kernel
       在服务变更前检查本地依赖事务: dependencies
-      检查内核、磁盘、工具和现有安装冲突: check
+      检查现有安装安全保护: check
+      检查 Rocky 前置工具和冲突包: rocky-check
+      检查 Ubuntu 已安装的离线依赖: ubuntu-check
+      检查材料准备工具和空间: bootstrap
+      检查 iptables nft 后端及磁盘条件: runtime
       在写入前记录本次获准管理的文件摘要: prepare
       记录本示例管理的文件摘要: commit
   tasks:
@@ -60,7 +66,7 @@ cat > "$work/render.yaml" <<'YAML'
       ansible.builtin.copy:
         content: "{{ item['ansible.builtin.shell'] | replace('/usr/local/bin/', fixture ~ '/installed/') | replace('/etc/systemd/system/', fixture ~ '/units/') | replace('/usr/lib/systemd/system/', fixture ~ '/vendor-units/') | replace('/lib/systemd/system/', fixture ~ '/legacy-units/') | replace('/sys/fs/cgroup/cgroup.controllers', fixture ~ '/controllers') | replace('/data/docker', fixture ~ '/data') | replace('/var/lib/docker', fixture ~ '/old-data') }}"
         dest: "{{ fixture }}/{{ scripts[item.name] }}.raw"
-      loop: "{{ source.pre_tasks + source.tasks }}"
+      loop: "{{ source.pre_tasks + source.tasks + rocky_tasks + ubuntu_tasks }}"
       loop_control:
         label: "{{ item.name }}"
       when: item.name in scripts
@@ -68,7 +74,7 @@ cat > "$work/render.yaml" <<'YAML'
       ansible.builtin.template:
         src: "{{ fixture }}/{{ scripts[item.name] }}.raw"
         dest: "{{ fixture }}/{{ scripts[item.name] }}.sh"
-      loop: "{{ source.pre_tasks + source.tasks }}"
+      loop: "{{ source.pre_tasks + source.tasks + rocky_tasks + ubuntu_tasks }}"
       loop_control:
         label: "{{ item.name }}"
       when: item.name in scripts
@@ -79,7 +85,8 @@ ANSIBLE_LOCAL_TEMP="$work/ansible-local" ansible-playbook -i localhost, "$work/r
     cat "$work/render.log"; fail '渲染正式安装任务失败'
 }
 run_shell() { (cd "$1"; FIXTURE="$work" PATH="$work/tools:$work/installed:/usr/bin:/bin" /bin/bash "$work/$2.sh"); }
-check() { run_shell "$work/stage" check > "$work/check.log" 2>&1; }
+platform_check=rocky-check
+check() { { run_shell "$work/stage" check && run_shell "$work/stage" "$platform_check"; } > "$work/check.log" 2>&1; }
 prepare() { if [[ -f "$work/prepare.sh" ]]; then run_shell "$work/stage" prepare; fi; }
 reject() {
     if check; then fail "应当拒绝 $1"; fi
@@ -120,9 +127,16 @@ conflicts() {
     rm "$work/packages"
 }
 release v1
+for tool in rpm rpmkeys dnf getenforce setenforce modprobe; do
+    mv "$work/tools/$tool" "$work/$tool.saved"
+    reject "Rocky 缺少前置工具 $tool"
+    grep -Fq "缺少工具：$tool" "$work/check.log" || fail "缺少 $tool 时错误说明不正确"
+    mv "$work/$tool.saved" "$work/tools/$tool"
+done
 accept '首次安装前检查通过'
 mv "$work/tools/ip" "$work/tools/ip.saved"
-reject '缺少共用工具 ip'
+accept '平台安装前允许缺少 ip'
+if run_shell "$work/stage" runtime > "$work/check.log" 2>&1; then fail '公共运行检查应拒绝缺少 ip'; fi
 grep -Fq '缺少工具：ip' "$work/check.log" || fail '工具缺失没有明确错误'
 mv "$work/tools/ip.saved" "$work/tools/ip"
 for directory in data old-data; do
@@ -218,10 +232,16 @@ for package in kernel kernel-core kernel-modules-core; do
     done
 done
 install_all
+platform_check=ubuntu-check
+for tool in iptables nft; do printf '#!/bin/sh\nprintf "nf_tables\\n"\n' > "$work/tools/$tool"; done
 cat > "$work/tools/dpkg-query" <<'SH'
-#!/bin/sh
+#!/bin/bash
+if [[ "$*" == *'db:Status-Status'* ]]; then
 if [ -f "$FIXTURE/packages" ]; then
     while IFS= read -r package; do printf '%s %s\n' "${PACKAGE_STATE:-installed}" "$package"; done < "$FIXTURE/packages"
+fi
+else
+    printf "install ok installed\\n"
 fi
 SH
 for tool in rpm rpmkeys dnf getenforce setenforce; do

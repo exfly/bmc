@@ -44,7 +44,7 @@ check_prerequisites() {
         [[ ! -L "$directory" && ( ! -e "$directory" || -d "$directory" ) ]] || fail "产物目录不能是符号链接或普通文件：$directory"
     done
     destination="$root/artifacts/$arch"
-    products=("bmc-$arch" "ansible-runtime-$arch.tar" "rocky-deps" "docker-offline-$version-$arch.tar.gz")
+    products=("bmc-$arch" "ansible-runtime-$arch.tar" "rocky-deps" "rocky-deps-10-$arch.tar.gz" "docker-offline-$version-$arch.tar.gz")
     for name in "${products[@]}"; do
         file="$destination/$name"
         [[ ! -L "$file" ]] || fail "拒绝产物符号链接：$file"
@@ -71,6 +71,7 @@ prepare_rpms() {
     log "准备 Rocky 10 RPM arch=$arch"
     deps="$staging/rocky-deps"
     mkdir -p "$deps/rpms"
+    chmod 0700 "$deps"
     docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i "$registry/library/rockylinux:10.3" bash -s -- "$rpm_arch" "${ROCKY_KERNEL_VERSION:-}" "$ROCKY_MIRROR" "$ROCKY_FALLBACK_MIRROR" <<'SH' || fail 'Rocky RPM 准备失败'
 set -euo pipefail
 arch=$1
@@ -136,6 +137,8 @@ SH
     for file in kernel-version packages.txt repodata/repomd.xml; do
         [[ -s "$deps/$file" && ! -L "$deps/$file" ]] || fail "RPM 材料缺失：$file"
     done
+    (cd "$deps"; shasum -a 256 RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms/*.rpm repodata/* > SHA256SUMS)
+    tar -czf "$staging/rocky-deps-10-$arch.tar.gz" -C "$deps" .
 }
 
 build_runtime() {
@@ -184,9 +187,7 @@ package_docker() {
         [[ "$magic" == 7f454c460201 && "$machine" == "$machine_expected" ]] || fail "Docker 二进制架构错误：$binary"
     done
     cp "$root/files/docker.service" "$root/files/daemon.json" "$work/bundle/"
-    cp "$deps/"{RPM-GPG-KEY-Rocky-10,kernel-version,packages.txt} "$work/bundle/"
-    cp -R "$deps/rpms" "$deps/repodata" "$work/bundle/"
-    (cd "$work/bundle"; shasum -a 256 "$archive" docker.service daemon.json RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms/*.rpm repodata/* > SHA256SUMS)
+    (cd "$work/bundle"; shasum -a 256 "$archive" docker.service daemon.json > SHA256SUMS)
     tar -czf "$staging/docker-offline-$version-$arch.tar.gz" -C "$work/bundle" .
 }
 
