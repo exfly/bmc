@@ -104,7 +104,9 @@ case "$1" in
                 [[ "$script" == *'nft list table ip docker-bridges'* && "$script" == *'nft list table ip6 docker-bridges'* ]] || exit 81
                 [[ "$script" == *'docker load'* && "$script" == *'--pull=never'* && "$script" != *'registry-1.docker.io'* ]] || exit 82
                 [[ "${NETWORK_STATUS:-0}" == 0 ]] || exit "$NETWORK_STATUS"
-                script=${script/'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'/}
+                vm_path='export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+                script=${script/"$vm_path"/}
+                [[ "$script" != *'/usr/local/sbin:'* ]] || { printf 'mock 未移除 VM PATH\n' >&2; exit 71; }
                 PATH="$NETWORK_BIN:$PATH" bash -s -- "$EXPECTED_ARCH" <<< "$script" ;;
             'sudo bash -c '*) exit "${VERIFY_STATUS:-0}" ;;
             *) printf '未处理 mock 命令 %s\n' "$*" >&2; exit 90 ;;
@@ -209,8 +211,12 @@ case "$host:$port" in
 esac
 [[ "${HTTP_TIMEOUT:-0}" == 0 ]] || exit 124
 printf 'HTTP/1.0 %s\r\nContent-Type: text/html\r\n\r\n%s' "${HTTP_STATUS:-200 OK}" "${HTTP_BODY:-$expected}" > "$NETWORK_STATE.response"
-probe=${probe/'exec 3<>/dev/tcp/"$1"/"$2"'/'exec 3< "$NETWORK_STATE.response"'}
+socket='exec 3<>/dev/tcp/"$1"/"$2"'
+probe=${probe/"$socket"/'exec 3< "$NETWORK_STATE.response"'}
 probe=${probe/'>&3'/'> "$NETWORK_STATE.request"'}
+# Bash 3.2 的 errexit 不处理独立 [[ ]]；mock 保留 VM 中 HTTP 状态检查的失败结果。
+probe=${probe/$' ]]\n'/$' ]] || exit $?\n'}
+[[ "$probe" != *'/dev/tcp/'* && "$probe" == *'exec 3< "$NETWORK_STATE.response"'* ]] || { printf 'mock 未替换 HTTP socket\n' >&2; exit 70; }
 bash -c "$probe" bash "$host" "$port" "$expected"
 grep -Fq "Host: $host" "$NETWORK_STATE.request"
 SH
