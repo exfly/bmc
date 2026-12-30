@@ -137,7 +137,7 @@ case "$1" in
             *) exit 75 ;;
         esac ;;
     create)
-        [[ "$*" == *'--pull=never'* && "$*" == *"bmc-ansible-docker:29.9.3-$EXPECTED_ARCH"* ]] || exit 76
+        [[ "$*" == *'--pull=never'* && "$*" == *"bmc-ansible-docker:29.10.2-$EXPECTED_ARCH"* ]] || exit 76
         [[ -f "$NETWORK_STATE.network" ]] || exit 77
         if [[ "$*" == *'--network-alias http-service'* ]]; then kind=server; else kind=client; fi
         if [[ "${NAME_CONFLICT:-}" == "$kind" ]]; then touch "$NETWORK_STATE.existing-$kind"; exit 46; fi
@@ -149,7 +149,7 @@ case "$1" in
             [[ "$*" == *'bmc-network-ok-'* ]] || exit 78
         else
             [[ "$*" == *'http-service 8080'* && "$*" == *'bmc-network-ok-'* ]] || exit 79
-            while [[ "$1" != "bmc-ansible-docker:29.9.3-$EXPECTED_ARCH" ]]; do shift; done
+            while [[ "$1" != "bmc-ansible-docker:29.10.2-$EXPECTED_ARCH" ]]; do shift; done
             shift
             printf '%q ' "$@" > "$NETWORK_STATE.client-command"
         fi

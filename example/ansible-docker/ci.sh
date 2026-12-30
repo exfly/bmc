@@ -141,7 +141,7 @@ test "$(sysctl -n net.ipv4.ip_forward)" = 1
 test "$(sysctl -n net.ipv6.conf.all.forwarding)" = 1
 docker load --input "/mnt/bmc/example/ansible-docker/artifacts/$1/ansible-runtime-$1.tar"
 # 只复用离线 runtime；自定义 bridge 提供服务名 DNS，不访问公网。
-image="bmc-ansible-docker:29.9.3-$1"
+image="bmc-ansible-docker:29.10.2-$1"
 network="bmc-network-$$"
 server="$network-server"
 client="$network-client"
