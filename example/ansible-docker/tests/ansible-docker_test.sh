@@ -42,13 +42,27 @@ case "$1 ${2:-}" in
     'context inspect') printf '%s\n' 'fixture-context unix:///fixture.sock' ;;
     'buildx inspect')
         [[ "${BUILDER_INSPECT_FAIL:-0}" == 0 ]] || exit 1
+        if [[ "${BUILDER_DEVICES:-0}" == 1 ]]; then
+            /usr/bin/sed 's/desktop-linux/fixture-context/g' "$BUILDER_FIXTURE"
+            exit 0
+        fi
         printf 'Name: fixture-builder\nDriver: %s\n\nNodes:\nName: fixture-node\nEndpoint: %s\nStatus: running\nBuildKit version: %s\n' "${BUILDER_DRIVER:-docker}" "${BUILDER_ENDPOINT:-fixture-context}" "${BUILDKIT_VERSION:-v0.35.2}"
         [[ "${BUILDER_NODES:-1}" == 1 ]] || printf 'Name: second-node\nEndpoint: fixture-context\nStatus: running\n' ;;
+    'pull --platform')
+        [[ "${PULL_FAIL:-0}" == 0 ]] || exit 1
+        [[ -n "${IMAGE_AVAILABLE_FILE:-}" ]] || exit 1
+        touch "$IMAGE_AVAILABLE_FILE" ;;
     'image inspect')
         [[ "${CACHE_TEST:-0}" == 1 && "${IMAGE_MISSING:-0}" == 0 ]] || exit 1
+        if [[ "$*" == *RepoDigests* ]]; then
+            [[ "${DIGEST_MISSING:-0}" == 0 ]] || exit 1
+            image=${!#}
+            printf '%s@sha256:%064d\n' "${image%:*}" 1
+            exit 0
+        fi
         [[ -z "${IMAGE_AVAILABLE_FILE:-}" || -f "$IMAGE_AVAILABLE_FILE" ]] || exit 1
         case "${!#}" in
-            *golang:*) printf 'sha256:%s linux %s\n' "${IMAGE_ID:-fixture}" "${GO_IMAGE_ARCH:-$ARCH}" ;;
+            *golang*) printf 'sha256:%s linux %s\n' "${IMAGE_ID:-fixture}" "${GO_IMAGE_ARCH:-$ARCH}" ;;
             *) printf 'sha256:%s linux %s\n' "${IMAGE_ID:-fixture}" "$ARCH" ;;
         esac ;;
     'run --pull=never') printf 'go version go%s linux/%s\n' "${TOOLCHAIN_VERSION:-1.26.0}" "${TOOLCHAIN_ARCH:-${GO_IMAGE_ARCH:-$ARCH}}" ;;
@@ -62,7 +76,7 @@ case "$1 ${2:-}" in
         [[ "${BMC_BAD:-0}" == 0 ]] || printf broken > "$dest/bmc-$ARCH" ;;
     'run --rm')
         [[ "${RPM_FAIL:-0}" == 0 ]] || exit 23
-        [[ "$*" == *"--platform linux/$ARCH"* && "$*" == *'rockylinux:10.3'* ]] || exit 92
+        [[ "$*" == *"--platform linux/$ARCH"* && "$*" == *'rockylinux'* ]] || exit 92
         args=("$@")
         [[ "${args[${#args[@]}-3]}" == "${ROCKY_KERNEL_VERSION:-}" ]] || { echo '容器未收到目标内核' >&2; exit 94; }
         while [[ "$1" != --volume ]]; do shift; done
@@ -125,6 +139,7 @@ chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" FIXTURE="$work/docker.tgz" RECORD="$work/commands"
 export ELF="$work/elf" CONTAINER_SCRIPT="$work/container.sh" SAVE_FIXTURE="$work/save"
 export HOST_ARCH=aarch64 ARCH=arm64 RPM_ARCH=aarch64
+export BUILDER_FIXTURE="$root/example/ansible-docker/tests/fixtures/buildx-desktop-linux.txt"
 export BMC_PACKAGE_CACHE_DIR="$(cd "$work" && pwd -P)/cache"
 key_hash=$(printf key | shasum -a 256); key_hash=${key_hash%% *}
 prepare() {
@@ -200,13 +215,25 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     if [[ "$HOST_ARCH" == aarch64 ]]; then
         export CACHE_TEST=1
         export IMAGE_AVAILABLE_FILE="$work/image-available"
+        : > "$RECORD"
         run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '缓存首次构建失败'; }
-        [[ -z "$(find "$BMC_PACKAGE_CACHE_DIR" -name manifest -print)" ]] || fail '首次无法绑定镜像的构建不应写入缓存'
+        [[ -n "$(find "$BMC_PACKAGE_CACHE_DIR" -name manifest -print)" ]] || fail '首次补齐本地镜像后应写入缓存'
+        [[ $(grep -c '^pull --platform linux/arm64 ' "$RECORD") == 1 ]] || fail '本地镜像缺失应明确平台且只拉取一次'
+        digest=$(printf 'sha256:%064d' 1)
+        grep -Fq "build-arm64.contexts.docker.1ms.run/library/golang:1.26.0-alpine=docker-image://docker.1ms.run/library/golang@$digest" "$RECORD" || fail 'bmc 未绑定已检查的 Go digest'
+        grep -Fq -- "--build-context docker.1ms.run/library/debian:13=docker-image://docker.1ms.run/library/debian@$digest" "$RECORD" || fail 'runtime 未绑定已检查的 Debian digest'
+        grep -Fq "docker.1ms.run/library/rockylinux@$digest bash" "$RECORD" || fail 'RPM 容器未绑定已检查的 Rocky digest'
         unset IMAGE_AVAILABLE_FILE
         run_package > "$work/output" 2>&1 || fail '镜像可查询后缓存构建失败'
         : > "$RECORD"
         run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '缓存复用失败'; }
-        ! grep -Eq '^buildx bake|^build --platform|^run --rm|^https://' "$RECORD" || fail '未变输入没有复用 package 缓存'
+        ! grep -Eq '^pull |^buildx bake|^build --platform|^run --rm|^https://' "$RECORD" || fail '未变输入没有复用 package 缓存'
+        export BUILDER_DEVICES=1
+        run_package > "$work/output" 2>&1 || fail '真实 Devices builder 首次构建失败'
+        : > "$RECORD"
+        run_package > "$work/output" 2>&1 || fail '真实 Devices builder 缓存复用失败'
+        ! grep -q '^buildx bake' "$RECORD" || fail 'Devices 的 Name 被误算成额外节点'
+        unset BUILDER_DEVICES
         architecture_failures=0
         for mismatch in foreign-go daemon-arch unknown-daemon-arch toolchain-arch; do
             before_arch_cache=$(find "$BMC_PACKAGE_CACHE_DIR" -name manifest -print | sort)
@@ -234,7 +261,7 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
         : > "$RECORD"
         DAEMON_ARCH=arm64 run_package > "$work/output" 2>&1 || fail 'daemon 原生架构别名无法复用缓存'
         ! grep -q '^buildx bake' "$RECORD" || fail 'daemon 原生架构别名破坏正常缓存命中'
-        grep -Eq "^run --pull=never .*--platform linux/$ARCH .*golang:.* version$" "$RECORD" || fail 'Go 工具链 probe 未指定 BUILDPLATFORM'
+        grep -Eq "^run --pull=never .*--platform linux/$ARCH .*golang@sha256:.* version$" "$RECORD" || fail 'Go 工具链 probe 未指定 BUILDPLATFORM'
         for unsupported in remote docker-container endpoint multiple inspect-failure registry-override host-override; do
             : > "$RECORD"
             case "$unsupported" in
@@ -267,7 +294,13 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
         : > "$RECORD"
         IMAGE_MISSING=1 run_package > "$work/output" 2>&1 || fail '本地镜像缺失时没有正常构建'
         grep -q '^buildx bake' "$RECORD" || fail '本地镜像缺失仍使用缓存'
-        ! grep -q '^pull ' "$RECORD" || fail '查缓存主动拉取镜像'
+        [[ $(grep -c '^pull --platform ' "$RECORD") == 1 ]] || fail '镜像持续缺失时不应重复拉取'
+        : > "$RECORD"
+        PULL_FAIL=1 IMAGE_MISSING=1 run_package > "$work/output" 2>&1 || fail 'pull 失败时应正常构建'
+        grep -q '^buildx bake' "$RECORD" || fail 'pull 失败仍复用缓存'
+        : > "$RECORD"
+        DIGEST_MISSING=1 run_package > "$work/output" 2>&1 || fail 'digest 缺失时应正常构建'
+        grep -q '^buildx bake' "$RECORD" || fail 'digest 缺失仍复用缓存'
         printf corrupt > "$artifacts/bmc-$ARCH"
         run_package > "$work/output" 2>&1 || fail '缓存未修复 artifacts 篡改'
         cmp "$ELF" "$artifacts/bmc-$ARCH" || fail '从 artifacts 导入了信任'

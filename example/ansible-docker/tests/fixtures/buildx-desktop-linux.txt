@@ -1,0 +1,37 @@
+Name:          desktop-linux
+Driver:        docker
+Last Activity: 2026-12-30 18:38:25 +0000 UTC
+
+Nodes:
+Name:             desktop-linux
+Endpoint:         desktop-linux
+Status:           running
+BuildKit version: v0.35.2
+Platforms:        linux/arm64, linux/amd64, linux/amd64/v2, linux/riscv64, linux/ppc64le, linux/s390x, linux/386
+Labels:
+ org.mobyproject.buildkit.worker.containerd.namespace: moby
+ org.mobyproject.buildkit.worker.containerd.uuid:      1a68c91e-2025-4100-890d-d2faf61add27
+ org.mobyproject.buildkit.worker.executor:             containerd
+ org.mobyproject.buildkit.worker.hostname:             docker-desktop
+ org.mobyproject.buildkit.worker.moby.host-gateway-ip: 192.168.65.254
+ org.mobyproject.buildkit.worker.network:              host
+ org.mobyproject.buildkit.worker.selinux.enabled:      false
+ org.mobyproject.buildkit.worker.snapshotter:          overlayfs
+Devices:
+ Name:                  docker.com/gpu=webgpu
+ Automatically allowed: false
+GC Policy rule#0:
+ All:            false
+ Filters:        type==source.local type==exec.cachemount type==source.git.checkout
+ Keep Duration:  48h0m0s
+ Max Used Space: 1.382GiB
+GC Policy rule#1:
+ All:            false
+ Keep Duration:  1440h0m0s
+ Reserved Space: 10GiB
+GC Policy rule#2:
+ All:            false
+ Reserved Space: 10GiB
+GC Policy rule#3:
+ All:            true
+ Reserved Space: 10GiB

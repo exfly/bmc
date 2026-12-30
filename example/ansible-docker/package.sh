@@ -66,7 +66,9 @@ check_prerequisites() {
 
 build_bmc() {
     log "构建 bmc arch=$arch"
-    bash "$project/scripts/build.sh" "build-$arch" --set "build-$arch.output=type=local,dest=$work/bmc" || fail 'bmc 构建失败'
+    local -a base_args=()
+    if [[ -n "${go_base:-}" ]]; then base_args=(--set "build-$arch.contexts.$go_image=docker-image://$go_base"); fi
+    bash "$project/scripts/build.sh" "build-$arch" "${base_args[@]}" --set "build-$arch.output=type=local,dest=$work/bmc" || fail 'bmc 构建失败'
     local binary="$work/bmc/bmc-$arch"
     [[ -f "$binary" && ! -L "$binary" && -x "$binary" &&
        "$(od -An -tx1 -N6 "$binary" | tr -d ' \n')" == 7f454c460201 &&
@@ -79,7 +81,7 @@ prepare_rpms() {
     deps="$staging/rocky-deps"
     mkdir -p "$deps/rpms"
     chmod 0700 "$deps"
-    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i "$registry/library/rockylinux:10.3" bash -s -- "$rpm_arch" "${ROCKY_KERNEL_VERSION:-}" "$ROCKY_MIRROR" "$ROCKY_FALLBACK_MIRROR" <<'SH' || fail 'Rocky RPM 准备失败'
+    docker run --rm --platform "linux/$arch" --volume "$deps:/out" -i "${rocky_base:-$registry/library/rockylinux:10.3}" bash -s -- "$rpm_arch" "${ROCKY_KERNEL_VERSION:-}" "$ROCKY_MIRROR" "$ROCKY_FALLBACK_MIRROR" <<'SH' || fail 'Rocky RPM 准备失败'
 set -euo pipefail
 arch=$1
 target_kernel=${2:-}
@@ -152,7 +154,9 @@ build_runtime() {
     log "构建 Ansible runtime arch=$arch"
     local image="bmc-ansible-docker:$version-$arch" runtime="$staging/ansible-runtime-$arch.tar"
     # runtime Dockerfile 无 COPY；只送入 Dockerfile，避免上传离线大包。
-    docker build --platform "linux/$arch" -t "$image" \
+    local -a base_args=()
+    if [[ -n "${debian_base:-}" ]]; then base_args=(--build-context "$registry/library/debian:13=docker-image://$debian_base"); fi
+    docker build --platform "linux/$arch" "${base_args[@]}" -t "$image" \
         --build-arg "DOCKER_REGISTRY=$registry" \
         --build-arg "DEBIAN_MIRROR=$DEBIAN_MIRROR" \
         --build-arg "DEBIAN_SECURITY_MIRROR=$DEBIAN_SECURITY_MIRROR" - < "$root/Dockerfile" || fail 'runtime 构建失败'
@@ -246,7 +250,8 @@ prepare_cache() {
 }
 
 cache_input() {
-    local go_version image identity toolchain variable item builder context endpoint daemon daemon_arch
+    local go_version image identity digest candidate toolchain variable item builder context endpoint daemon daemon_arch
+    rocky_base= debian_base= go_base= go_image=
     # 自定义 Bake 文件可能改变构建定义，不能使用默认定义的缓存。
     [[ -z "${BUILDX_BAKE_FILE:-}${BUILDX_BAKE_FILE_SEPARATOR:-}${BUILDX_BAKE_PATH_SEPARATOR:-}" ]] || return 1
     # shortcut: 仅支持当前 context 的单节点 docker builder，其他 builder 正常构建但不缓存。
@@ -258,7 +263,7 @@ cache_input() {
     builder=$(LC_ALL=C docker buildx inspect 2>/dev/null) || return 1
     builder=$(printf '%s\n' "$builder" | awk -v context="$context" -v endpoint="${endpoint#* }" '
         $1 == "Driver:" { drivers++; if ($2 != "docker" || NF != 2) bad=1 }
-        $1 == "Name:" { names++; print }
+        /^Name:/ { names++; print }
         $1 == "Endpoint:" { nodes++; if (NF != 2 || ($2 != context && $2 != endpoint)) bad=1; print }
         $1 == "Status:" { statuses++; if ($2 != "running" || NF != 2) bad=1 }
         $1 == "BuildKit" && $2 == "version:" { versions++; print }
@@ -281,12 +286,29 @@ cache_input() {
         printf '%s=%s\n' "$variable" "${!variable-}"
     done
     for image in "$registry/library/rockylinux:10.3" "$registry/library/debian:13" "$registry/library/golang:$go_version-alpine"; do
-        identity=$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image" 2>/dev/null) || return 1
+        if ! identity=$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image" 2>/dev/null); then
+            docker pull --platform "linux/$arch" "$image" >&2 || return 1
+            identity=$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image" 2>/dev/null) || return 1
+        fi
         [[ "$identity" == sha256:*' linux '* && "$identity" != *$'\n'* ]] || return 1
         [[ "$identity" == *" linux $arch" ]] || return 1
-        printf '%s %s\n' "$image" "$identity"
+        digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" 2>/dev/null) || return 1
+        candidate=
+        while IFS= read -r item; do
+            [[ "$item" == "${image%:*}@sha256:"* && "${item##*@sha256:}" =~ ^[a-f0-9]{64}$ ]] || continue
+            candidate=$item
+            break
+        done <<< "$digest"
+        [[ -n "$candidate" ]] || return 1
+        [[ "$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$candidate" 2>/dev/null)" == "$identity" ]] || return 1
+        case "$image" in
+            */rockylinux:*) rocky_base=$candidate ;;
+            */debian:*) debian_base=$candidate ;;
+            */golang:*) go_base=$candidate; go_image=$image ;;
+        esac
+        printf '%s %s %s\n' "$image" "$identity" "$candidate"
     done
-    toolchain=$(docker run --pull=never --rm --platform "linux/$arch" --network none --entrypoint go "$registry/library/golang:$go_version-alpine" version 2>/dev/null) || return 1
+    toolchain=$(docker run --pull=never --rm --platform "linux/$arch" --network none --entrypoint go "$go_base" version 2>/dev/null) || return 1
     [[ "$toolchain" == 'go version go'*" linux/$arch" ]] || return 1
     printf '%s\n' "$toolchain"
     # 排除项与项目 .dockerignore 相同；嵌套同名目录仍可能是 go:embed 输入。
