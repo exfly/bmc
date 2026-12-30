@@ -1,0 +1,25 @@
+minimumLimaVersion: 2.0.0
+arch: null
+vmType: vz
+cpus: 4
+memory: 2GiB
+disk: 10GiB
+param:
+  project: ""
+  # 避免 Ubuntu 26.04 首次启动等待网络 120 秒。
+  internal_netplanOptional: "true"
+
+mounts:
+  - location: "{{.Param.project}}"
+    mountPoint: /mnt/bmc
+    writable: true
+mountTypesUnsupported: [9p]
+containerd:
+  system: false
+  user: false
+
+images:
+- location: https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img
+  arch: x86_64
+- location: https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-arm64.img
+  arch: aarch64

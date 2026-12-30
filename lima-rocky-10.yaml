@@ -6,6 +6,7 @@ memory: 2GiB
 disk: 10GiB
 param:
   project: ""
+
 mounts:
   - location: "{{.Param.project}}"
     mountPoint: /mnt/bmc
