@@ -2,7 +2,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-work=$(mktemp -d)
+temp_root=${TMPDIR:-/tmp}
+if [[ -n "${CLAUDE_JOB_DIR:-}" ]]; then temp_root=$CLAUDE_JOB_DIR/tmp; fi
+work=$(mktemp -d "$temp_root/limacli-test.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/other cwd"
 export RECORD="$work/record"
@@ -45,6 +47,29 @@ for invalid in unknown '' --help 'rocky10 extra' 'ubuntu2604 extra'; do
        ! grep -Eq '(Usage|用法).*rocky10.*ubuntu2604' "$work/output"; then
         fail "非法参数未安全拒绝：[$invalid]，退出码 $status"
     fi
+done
+for choice in rocky10 ubuntu2604; do
+    case "$choice" in
+        rocky10) variable=LIMA_ROCKY_IMAGE_BASE_URL; original='https://dl[.]rockylinux[.]org/pub/rocky'; config=lima-rocky-10.yaml ;;
+        ubuntu2604) variable=LIMA_UBUNTU_IMAGE_BASE_URL; original='https://cloud-images[.]ubuntu[.]com/releases'; config=lima-ubuntu-26.04.yaml ;;
+    esac
+    for base in https://mirror.example/images https://mirror.example:8443/path%20name+extra///; do
+        trimmed=${base%/}; while [[ "$trimmed" == */ ]]; do trimmed=${trimmed%/}; done
+        status=0
+        env "$variable=$base" bash "$root/limacli.sh" "$choice" > "$work/output" 2>&1 || status=$?
+        printf '%s\n' "$root" start --param "project=$root" --set ".images[].location |= sub(\"^$original/\"; \"$trimmed/\")" "./$config" > "$work/expected"
+        [[ "$status" == 0 ]] && cmp -s "$work/expected" "$RECORD" || fail "镜像源没有安全传给 --set：$choice $base"
+    done
+    for invalid in '' http://mirror.example https:// 'https://mirror.example/$(touch bad)' 'https://mirror.example/" | .cpus = 99 | "' $'https://mirror.example/\nextra' 'https://mirror.example/?query'; do
+        rm -f "$RECORD"
+        status=0
+        env "$variable=$invalid" bash "$root/limacli.sh" "$choice" > "$work/output" 2>&1 || status=$?
+        [[ "$status" != 0 && ! -e "$RECORD" ]] || fail "非法镜像源仍然调用 Lima：$choice [$invalid]"
+        grep -Fq "$variable" "$work/output" || fail "镜像源错误缺少变量名：$choice"
+    done
+    status=0
+    env "$variable=https://mirror.example" LIMACTL_STATUS=27 bash "$root/limacli.sh" "$choice" > "$work/output" 2>&1 || status=$?
+    [[ "$status" == 27 ]] || fail "自定义源丢失 Lima 错误码：$status"
 done
 status=0
 LIMACTL_STATUS=23 bash "$root/limacli.sh" ubuntu2604 > "$work/output" 2>&1 || status=$?

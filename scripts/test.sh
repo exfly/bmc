@@ -74,7 +74,9 @@ if [[ "$(uname -s)" == Darwin ]]; then
     printf '%s\n' '[test] 在 Linux Docker 环境运行测试'
     go_version=$(awk '$1 == "go" { print $2 }' "$root/go.mod")
     [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'go.mod 的 Go 版本必须是完整版本号\n' >&2; exit 1; }
-    executor+=("${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:$go_version" bash -s --)
+    registry=${DOCKER_REGISTRY:-docker.1ms.run}
+    while [[ "$registry" == */ ]]; do registry=${registry%/}; done
+    executor+=("$registry/library/golang:$go_version" bash -s --)
 fi
 
 "${executor[@]}" "$root" "$work" "$profile" "$outputdir" "$@" <<'BASH'
@@ -83,9 +85,9 @@ root=$1 work=$2 profile=$3 outputdir=$4
 shift 4
 cd "$root"
 export GOOS=linux
+export GOSUMDB=${GOSUMDB-sum.golang.google.cn} GOPROXY=${GOPROXY-https://goproxy.cn,direct}
 if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
-    export GOSUMDB=sum.golang.google.cn GOPROXY=https://goproxy.cn,direct
-    export GOPATH=/tmp/gocache/go-mod GOMODCACHE=/tmp/gocache/go-mod GOCACHE=/tmp/gocache/go-cache
+    export GOPATH=${GOPATH-/tmp/gocache/go-mod} GOMODCACHE=${GOMODCACHE-/tmp/gocache/go-mod} GOCACHE=${GOCACHE-/tmp/gocache/go-cache}
 fi
 
 json_path() {

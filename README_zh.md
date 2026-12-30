@@ -81,6 +81,37 @@ sudo env BMC_BIN=/absolute/path/bmc IMAGE_TAR=/absolute/path/image.tar \
 
 Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 bash scripts/build.sh` 覆盖。Make 默认用分支名和提交号，可用 `make bake VERSION=v1.0.0` 覆盖。
 
+## 下载源配置
+
+下载源可通过环境变量覆盖。`GOPROXY`、`GOSUMDB` 保留用户设置，包括显式空值。开发入口未设置时使用 `https://goproxy.cn,direct` 和 `sum.golang.google.cn`；GitHub CI 显式使用官方源。
+
+| 变量 | 默认值或用途 |
+| --- | --- |
+| `DOCKER_REGISTRY` | `docker.1ms.run`；设为 `docker.io` 直连，空值使用默认值 |
+| `GITHUB_RELEASE_PROXY_PREFIX` | 开发构建入口默认 `https://gh-proxy.org/`；空值直连；直接调用下载脚本默认直连 |
+| `ALPINE_MIRROR` | 主构建默认 `https://dl-cdn.alpinelinux.org/alpine`；直接构建 `Dockerfile.example` 默认清华源，Make 入口默认传入官方源 |
+| `DEBIAN_MIRROR`、`DEBIAN_SECURITY_MIRROR` | Ansible runtime 的 Debian 主源和 security 源，默认官方源 |
+| `DOCKER_STATIC_MIRROR` | Docker 静态包源，默认 `https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable` |
+| `ROCKY_MIRROR`、`ROCKY_FALLBACK_MIRROR` | Rocky RPM 源和精确内核包回退源，默认阿里源和官方源 |
+| `LIMA_ROCKY_IMAGE_BASE_URL`、`LIMA_UBUNTU_IMAGE_BASE_URL` | 通过 `bash limacli.sh [rocky10\|ubuntu2604]` 启动时使用的 cloud image 基地址，默认官方源；直接使用 YAML 不读取环境变量 |
+| `BMC_RUNC_CACHE_DIR` | 下载脚本默认 `${XDG_CACHE_HOME:-$HOME/.cache}/bmc/runc`；macOS 集成测试默认用 Docker 卷 `bmc-runc-cache`，容器内为 `/tmp/runc-cache` |
+| `BMC_IMAGE_CACHE_DIR` | 集成镜像归档缓存，默认 `${XDG_CACHE_HOME:-$HOME/.cache}/bmc/images`；提供 `IMAGE_TAR` 时不使用 |
+
+新增的源基地址变量不能设为空值。修改源不会关闭 SHA-256、APT/RPM 签名或 TLS 检查。安装阶段仍使用离线材料，不给目标 Docker 自动添加公共 registry mirror。
+
+```sh
+# 国内构建，按当前网络选择源。
+ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine bash scripts/build.sh
+
+# 官方源构建，与 GitHub CI 使用相同下载策略。
+DOCKER_REGISTRY=docker.io GOPROXY=https://proxy.golang.org,direct \
+  GOSUMDB=sum.golang.org GITHUB_RELEASE_PROXY_PREFIX='' bash scripts/build.sh
+```
+
+runc 缓存绑定版本、架构和下载来源；使用缓存时仍检查二进制摘要。缓存摘要沿用首次获取时的信任策略，离线命中不代表重新向上游确认。需要刷新时可换用一个新的私有 `BMC_RUNC_CACHE_DIR`，不要修改摘要来跳过检查。
+
+10 秒目标按缓存准备完成后的检查命令执行时间计算，包含脚本内部准备操作，不包含 runner 排队、工具安装和缓存恢复。本地三次暖缓存 `ci.sh` 耗时为 56.00、56.33、53.84 秒，未达标；测量时有其他测试活动，不属于隔离基准。远端 CI 性能仍待检查。
+
 ## 许可证
 
 Apache License 2.0，见 [LICENSE](LICENSE)。

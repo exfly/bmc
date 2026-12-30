@@ -3,10 +3,13 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 caller=$PWD
+docker_registry=${DOCKER_REGISTRY:-docker.1ms.run}
+while [[ "$docker_registry" == */ ]]; do docker_registry=${docker_registry%/}; done
 work=
 container=
 child=
 linux_test=
+archive_temporary=
 cleanup() {
     status=$?
     trap - EXIT
@@ -20,6 +23,7 @@ cleanup() {
         fi
         wait "$child" 2>/dev/null || true
     fi
+    if [[ -n "$archive_temporary" ]]; then rm -f -- "$archive_temporary"; fi
     if [[ -n "$work" ]]; then rm -rf -- "$work"; fi
     exit "$status"
 }
@@ -68,25 +72,99 @@ if [[ "$os" == Darwin || -z "${IMAGE_TAR:-}" ]]; then
     printf '%s\n' '[integration] 检查 Docker'
     run docker info >/dev/null
 fi
-distro_images=
+# 缓存只接受当前用户不可被他人修改的普通文件和目录。
+secure_path() {
+    local path=/ component mode target=$1
+    [[ "$target" == /* ]] || target="$caller/$target"
+    local components
+    IFS=/ read -r -a components <<< "$target"
+    for component in "${components[@]}"; do
+        [[ -n "$component" && "$component" != . ]] || continue
+        [[ "$component" != .. ]] || fail '镜像缓存路径不能包含 ..'
+        path="${path%/}/$component"
+        [[ ! -L "$path" ]] || fail "镜像缓存不能包含符号链接：$path"
+    done
+    [[ -O "$target" ]] || fail "镜像缓存必须归当前用户所有：$target"
+    mode=$(stat -c %a "$target" 2>/dev/null || stat -f %Lp "$target")
+    (( (8#$mode & 0022) == 0 )) || fail "镜像缓存不能允许其他用户写入：$target"
+}
+archive_image() {
+    local image=$1 destination=$2 identity key file checksum actual temporary
+    if ! identity=$(docker image inspect --format '{{.Id}} {{.Architecture}} {{.Os}}' "$image" 2>/dev/null); then
+        run docker pull "$image"
+        identity=$(docker image inspect --format '{{.Id}} {{.Architecture}} {{.Os}}' "$image")
+    fi
+    [[ "$identity" =~ ^sha256:[0-9a-f]{64}\ [a-z0-9_]+\ linux$ ]] || fail "镜像身份非法：$image"
+    key=$(printf '%s\n' "$image" "$identity" | sha256sum)
+    key=${key%% *}
+    for file in "$image_cache/$key"-*.tar; do
+        [[ -e "$file" || -L "$file" ]] || continue
+        [[ -f "$file" ]] || fail "镜像归档必须是普通文件：$file"
+        secure_path "$file"
+        checksum=${file##*/}; checksum=${checksum#"$key"-}; checksum=${checksum%.tar}
+        [[ "$checksum" =~ ^[0-9a-f]{64}$ ]] || fail "镜像归档摘要非法：$file"
+        actual=$(sha256sum "$file"); actual=${actual%% *}
+        [[ "$actual" == "$checksum" ]] || fail "镜像归档校验失败：$file"
+        ln "$file" "$destination" 2>/dev/null || cp "$file" "$destination"
+        return
+    done
+    temporary=$(mktemp "$image_cache/.archive.XXXXXX")
+    archive_temporary=$temporary
+    run docker save -o "$temporary" "$image"
+    [[ -f "$temporary" && ! -L "$temporary" && -s "$temporary" ]] || fail 'Docker 导出的镜像归档非法'
+    chmod 600 "$temporary"
+    checksum=$(sha256sum "$temporary"); checksum=${checksum%% *}
+    file="$image_cache/$key-$checksum.tar"
+    if ! ln "$temporary" "$file" 2>/dev/null; then
+        [[ -f "$file" ]] || fail '镜像归档发布失败'
+        secure_path "$file"
+        actual=$(sha256sum "$file"); actual=${actual%% *}
+        [[ "$actual" == "$checksum" ]] || fail '镜像归档发布冲突'
+    fi
+    ln "$file" "$destination" 2>/dev/null || cp "$file" "$destination"
+    rm -f -- "$temporary"
+    archive_temporary=
+}
+distro_images=${BMC_DISTRO_IMAGES:-}
+if [[ -n "$distro_images" ]]; then
+    [[ "$distro_images" == /* ]] || distro_images="$caller/$distro_images"
+    [[ -d "$distro_images" ]] || fail "发行版镜像目录不存在：$distro_images"
+    for tag in rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
+        absolute_file "$distro_images/${tag/:/-}.tar" >/dev/null
+    done
+fi
 if [[ -n "${IMAGE_TAR:-}" ]]; then
     IMAGE_TAR=$(absolute_file "$IMAGE_TAR")
 else
-    DOCKER_REGISTRY=${DOCKER_REGISTRY:-docker.1ms.run}
-    image="${DOCKER_REGISTRY}/library/alpine:3.20.3"
-    printf '%s\n' '[integration] 准备 alpine:3.20.3 镜像'
-    run docker pull "$image"
-    run docker save -o "$work/image.tar" "$image"
-    IMAGE_TAR=$(absolute_file "$work/image.tar")
-    distro_images="$work/images"
-    mkdir -p "$distro_images"
-    for tag in rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
-        image="${DOCKER_REGISTRY}/library/$tag"
-        printf '[integration] 准备 %s 镜像\n' "$tag"
-        run docker pull "$image"
-        run docker save -o "$distro_images/${tag/:/-}.tar" "$image"
-        absolute_file "$distro_images/${tag/:/-}.tar" >/dev/null
+    image="${docker_registry}/library/alpine:3.20.3"
+    need sha256sum
+    image_cache=${BMC_IMAGE_CACHE_DIR-${XDG_CACHE_HOME:-${HOME:?需要 HOME}}/bmc/images}
+    [[ -n "$image_cache" ]] || fail 'BMC_IMAGE_CACHE_DIR 不能为空'
+    [[ "$image_cache" == /* ]] || image_cache="$caller/$image_cache"
+    # 先检查路径，防止 mkdir 沿已有链接写入其他位置。
+    path=/
+    IFS=/ read -r -a components <<< "$image_cache"
+    for component in "${components[@]}"; do
+        [[ -n "$component" && "$component" != . ]] || continue
+        [[ "$component" != .. ]] || fail '镜像缓存路径不能包含 ..'
+        path="${path%/}/$component"
+        [[ ! -L "$path" ]] || fail '镜像缓存不能包含符号链接'
     done
+    (umask 077; mkdir -p "$image_cache")
+    [[ -d "$image_cache" ]] || fail '镜像缓存必须是目录'
+    secure_path "$image_cache"
+    printf '%s\n' '[integration] 准备 alpine:3.20.3 镜像'
+    archive_image "$image" "$work/image.tar"
+    IMAGE_TAR=$(absolute_file "$work/image.tar")
+    if [[ -z "$distro_images" ]]; then
+        distro_images="$work/images"
+        mkdir -p "$distro_images"
+        for tag in rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
+            image="${docker_registry}/library/$tag"
+            printf '[integration] 准备 %s 镜像\n' "$tag"
+            archive_image "$image" "$distro_images/${tag/:/-}.tar"
+        done
+    fi
 fi
 if [[ -n "${BMC_BIN:-}" ]]; then
     BMC_BIN=$(absolute_file "$BMC_BIN")
@@ -105,8 +183,14 @@ if [[ "$os" == Darwin ]]; then
     fi
     go_version=$(awk '$1 == "go" { print $2 }' "$root/go.mod")
     [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'go.mod 的 Go 版本必须是完整版本号'
-    executor+=(-v bmc-go-cache:/tmp/gocache
-        "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:$go_version" bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}" "$os")
+    for variable in GITHUB_ACTIONS GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE; do
+        if declare -p "$variable" >/dev/null 2>&1; then executor+=(-e "$variable=${!variable}"); fi
+    done
+    [[ -n "${BMC_RUNC_CACHE_DIR-/tmp/runc-cache}" && "${BMC_RUNC_CACHE_DIR-/tmp/runc-cache}" == /* ]] || fail 'Docker 的 BMC_RUNC_CACHE_DIR 必须是绝对路径'
+    executor+=(-v "bmc-runc-cache:${BMC_RUNC_CACHE_DIR-/tmp/runc-cache}"
+        -e "BMC_RUNC_CACHE_DIR=${BMC_RUNC_CACHE_DIR-/tmp/runc-cache}"
+        -v bmc-go-cache:/tmp/gocache
+        "${docker_registry}/library/golang:$go_version" bash -s -- /src /image.tar '' /tmp "$GITHUB_RELEASE_PROXY_PREFIX" "${distro_images:+/images}" "$os")
 fi
 printf '%s\n' '[integration] 在 Linux root 环境编译并运行集成测试'
 # BMC/runc 会创建独立会话，Linux 中断时需等原测试完成清理。
@@ -118,12 +202,12 @@ for tool in id go cp mkdir rm; do
 done
 [[ "$(id -u)" == 0 ]] || { printf '[integration] 集成测试必须以 root 运行\n' >&2; exit 1; }
 export CGO_ENABLED=0 GOOS=linux
+export GOSUMDB=${GOSUMDB-sum.golang.google.cn}
+export GOPROXY=${GOPROXY-https://goproxy.cn,direct}
 if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
-    export GOSUMDB=sum.golang.google.cn
-    export GOPROXY=https://goproxy.cn,direct
-    export GOPATH=/tmp/gocache/go-mod
-    export GOMODCACHE=/tmp/gocache/go-mod
-    export GOCACHE=/tmp/gocache/go-cache
+    export GOPATH=${GOPATH-/tmp/gocache/go-mod}
+    export GOMODCACHE=${GOMODCACHE-/tmp/gocache/go-mod}
+    export GOCACHE=${GOCACHE-/tmp/gocache/go-cache}
 fi
 
 export IMAGE_TAR=$2 BMC_BIN=$3 BMC_DISTRO_IMAGES=$6
@@ -136,7 +220,6 @@ if [[ -z "$BMC_BIN" ]]; then
         command -v "$tool" >/dev/null 2>&1 || { printf '[integration] 缺少依赖：%s\n' "$tool" >&2; exit 1; }
     done
     arch=$(go env GOARCH)
-    rm -rf bin
     export GITHUB_RELEASE_PROXY_PREFIX
     bash scripts/download-runc.sh "$arch"
     BMC_BIN="$4/bmc"

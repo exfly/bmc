@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+bash "$root/example/ansible-docker/tests/ansible-docker-mirrors_test.sh"
+bash "$root/example/ansible-docker/tests/ansible-docker-sources_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-rpm_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-kernel_test.sh"
 work=$(mktemp -d)
@@ -38,7 +40,8 @@ case "$1 ${2:-}" in
     'run --rm')
         [[ "${RPM_FAIL:-0}" == 0 ]] || exit 23
         [[ "$*" == *"--platform linux/$ARCH"* && "$*" == *'rockylinux:10.3'* ]] || exit 92
-        [[ "${!#}" == "${ROCKY_KERNEL_VERSION:-}" ]] || { echo '容器未收到目标内核' >&2; exit 94; }
+        args=("$@")
+        [[ "${args[${#args[@]}-3]}" == "${ROCKY_KERNEL_VERSION:-}" ]] || { echo '容器未收到目标内核' >&2; exit 94; }
         while [[ "$1" != --volume ]]; do shift; done
         dest=${2%:/out}; mkdir -p "$dest/rpms"
         cat > "$CONTAINER_SCRIPT"

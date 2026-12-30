@@ -81,6 +81,14 @@ A real, checksum-verified `bin/runc` must be present before building. Build BMC 
 
 Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 bash scripts/build.sh`. Make uses the branch and commit by default; override with `make bake VERSION=v1.0.0`.
 
+## 下载源配置
+
+构建和开发入口支持环境变量覆盖：`DOCKER_REGISTRY`（默认 `docker.1ms.run`，`docker.io` 直连）、`GOPROXY`、`GOSUMDB`、`GITHUB_RELEASE_PROXY_PREFIX`、`ALPINE_MIRROR`。Go 变量保留用户配置；GitHub 代理前缀为空时直连。
+
+Ansible 打包使用 `DEBIAN_MIRROR`、`DEBIAN_SECURITY_MIRROR`、`DOCKER_STATIC_MIRROR`、`ROCKY_MIRROR`、`ROCKY_FALLBACK_MIRROR`。Lima 镜像使用 `LIMA_ROCKY_IMAGE_BASE_URL`、`LIMA_UBUNTU_IMAGE_BASE_URL`。这些源基地址不能设为空值，修改源不关闭摘要、签名或 TLS 检查。
+
+`BMC_RUNC_CACHE_DIR` 指定 runc 私有缓存，下载脚本默认 `${XDG_CACHE_HOME:-$HOME/.cache}/bmc/runc`；macOS 集成测试默认用 Docker 卷 `bmc-runc-cache`，容器内为 `/tmp/runc-cache`。缓存绑定版本、架构和下载来源，命中时仍检查摘要；离线命中沿用首次获取时的信任策略。`BMC_IMAGE_CACHE_DIR` 指定集成镜像归档缓存。Lima 源变量只在 `limacli.sh` 入口生效。变量默认值、命令示例和性能计时范围见 [中文说明](README_zh.md#下载源配置)。修改后的本地和 CI 10 秒目标尚未完成验收。
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

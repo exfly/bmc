@@ -33,6 +33,11 @@ for ROCKY_RELEASE in 10.3 10.1; do
     done
     rm "$work/repos/offline.repo"
 done
+ROCKY_RELEASE=10.3 bash -euo pipefail -c "$script" -- aarch64 '' https://rpm.example/path%20name+extra https://fallback.example
+for repository in BaseOS AppStream CRB extras; do
+    grep -Fxq "baseurl=https://rpm.example/path%20name+extra/10.3/$repository/\$basearch/os/" "$work/repos/offline.repo" || fail "自定义 RPM 源没有保留版本和仓库：$repository"
+done
+rm "$work/repos/offline.repo"
 for ROCKY_RELEASE in '' 9.7 '10.3/../../' $'10.3\n10.2'; do
     export ROCKY_RELEASE
     if bash -euo pipefail -c "$script" -- aarch64 > "$work/error" 2>&1; then fail "接受了错误 Rocky 版本：$ROCKY_RELEASE"; fi

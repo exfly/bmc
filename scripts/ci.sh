@@ -18,7 +18,7 @@ if [[ "$(uname -s)" == Linux && "$(id -u)" != 0 ]]; then
     gomodcache=$(go env GOMODCACHE)
     gocache=$(go env GOCACHE)
     environment=("PATH=$PATH" "GOPATH=$gopath" "GOMODCACHE=$gomodcache" "GOCACHE=$gocache")
-    for variable in GITHUB_ACTIONS GOSUMDB GOPROXY IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY; do
+    for variable in GITHUB_ACTIONS GOSUMDB GOPROXY IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY BMC_DISTRO_IMAGES BMC_RUNC_CACHE_DIR BMC_IMAGE_CACHE_DIR; do
         if declare -p "$variable" >/dev/null 2>&1; then environment+=("$variable=${!variable}"); fi
     done
     sudo env "${environment[@]}" bash scripts/test-integration.sh

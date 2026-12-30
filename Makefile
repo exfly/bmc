@@ -1,8 +1,10 @@
 SHELL := /bin/bash
 
 export GO111MODULE=on
-export GOPROXY=https://goproxy.io,direct
-export GOSUMDB=sum.golang.google.cn
+export GOPROXY ?= https://goproxy.cn,direct
+export GOSUMDB ?= sum.golang.google.cn
+export GITHUB_RELEASE_PROXY_PREFIX ?= https://gh-proxy.org/
+export ALPINE_MIRROR ?= https://dl-cdn.alpinelinux.org/alpine
 export GOPRIVATE=github.com/exfly
 export GONOPROXY=github.com/exfly
 
@@ -24,12 +26,16 @@ build:
 
 .PHONY: release
 release:
-	docker build -t exfly/bmc:dev --build-arg DOCKER_REGISTRY="$${DOCKER_REGISTRY:-docker.1ms.run}" --build-arg GO_VERSION="$$(awk '$$1 == "go" { print $$2 }' go.mod)" --build-arg VERSION=${VERSION} .
-	docker build -t exfly/skopeo:dev -f Dockerfile.example --build-arg VERSION=${VERSION} .
+	@test -n "$${ALPINE_MIRROR}" || { printf 'ALPINE_MIRROR 不能为空\n' >&2; exit 1; }
+	registry="$${DOCKER_REGISTRY:-docker.1ms.run}"; while [[ "$$registry" == */ ]]; do registry=$${registry%/}; done; \
+	docker build --build-arg "GOPROXY=$${GOPROXY}" --build-arg "GOSUMDB=$${GOSUMDB}" --build-arg "GITHUB_RELEASE_PROXY_PREFIX=$${GITHUB_RELEASE_PROXY_PREFIX}" --build-arg "ALPINE_MIRROR=$${ALPINE_MIRROR}" -t exfly/bmc:dev --build-arg DOCKER_REGISTRY="$$registry" --build-arg GO_VERSION="$$(awk '$$1 == "go" { print $$2 }' go.mod)" --build-arg VERSION=${VERSION} .
+	registry="$${DOCKER_REGISTRY:-docker.1ms.run}"; while [[ "$$registry" == */ ]]; do registry=$${registry%/}; done; \
+	docker build -t exfly/skopeo:dev -f Dockerfile.example --build-arg DOCKER_REGISTRY="$$registry" --build-arg "ALPINE_MIRROR=$${ALPINE_MIRROR}" --build-arg VERSION=${VERSION} .
 
 .PHONY: builddemoimg
 builddemoimg:
-	docker build --squash -t tmp:dev -f Dockerfile.example . && docker save -o tmp/tmp.tar tmp:dev
+	registry="$${DOCKER_REGISTRY:-docker.1ms.run}"; while [[ "$$registry" == */ ]]; do registry=$${registry%/}; done; \
+	docker build --squash -t tmp:dev -f Dockerfile.example --build-arg DOCKER_REGISTRY="$$registry" --build-arg "ALPINE_MIRROR=$${ALPINE_MIRROR}" . && docker save -o tmp/tmp.tar tmp:dev
 	#Then run in vm: /vagrant/bin/bmc-Linux run --network=host /vagrant/tmp/tmp.tar
 
 .PHONY: build-amd64

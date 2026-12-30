@@ -15,10 +15,13 @@ mkdir -p "$repo/tools/runc"
 printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 printf 'image fixture\n' > "$repo/user image.tar"
 printf '#!/bin/sh\nexit 0\n' > "$repo/user bmc"
-printf 'user runtime\n' > "$repo/bin/runc"
+printf 'user runtime\n' > "$repo/bin/keep"
 printf 'go 1.25.0\n' > "$repo/go.mod"
 chmod +x "$repo/user bmc"
 export TEST_RECORD="$work/record" TEST_REPO="$repo" TMPDIR="$work/temp"
+export TEST_SHA256SUM=$(command -v sha256sum)
+export BMC_RUNC_CACHE_DIR="$work/runc-cache"
+export BMC_IMAGE_CACHE_DIR="$work/image-cache"
 export PATH="$work/tools:$PATH"
 export TEST_OS=Linux TEST_UID=0
 export BMC_BIN='./user bmc' IMAGE_TAR='./user image.tar'
@@ -76,7 +79,7 @@ printf '%s\n' "${GOSUMDB-<unset>}" "${GOPROXY-<unset>}" "${GOPATH-<unset>}" \
 [[ "$PWD" != "$TEST_REPO" && "$(< go.mod)" == 'go 1.25.0' ]]
 printf '%s\n' "$PWD" > "$TEST_RECORD/source-copy"
 if [[ "$1" == build ]]; then
-    [[ "$(< bin/runc)" == 'downloaded runtime' ]]
+    [[ "$(< bin/runc)" == 'downloaded runtime' || ( -n "${TEST_EXISTING_RUNC:-}" && "$(< bin/runc)" == 'user runtime' ) ]]
     printf '#!/bin/sh\nexit 0\n' > "$3"
     chmod +x "$3"
 fi
@@ -107,8 +110,10 @@ STUB
 cat > "$work/tools/sha256sum" <<'STUB'
 #!/bin/bash
 set -eu
+[[ "$#" != 0 ]] || exec "$TEST_SHA256SUM"
+[[ "$1" == -c ]] || exec "$TEST_SHA256SUM" "$@"
 [[ "$1" == -c && "$2" == - ]]
-cat > "$TEST_RECORD/checksum"
+cat >> "$TEST_RECORD/checksum"
 exit "${TEST_CHECKSUM_STATUS:-0}"
 STUB
 cat > "$work/tools/apt-get" <<'STUB'
@@ -124,7 +129,16 @@ printf '%s\n' "$@" >> "$TEST_RECORD/docker"
 printf '%s\n' "$@" > "$TEST_RECORD/docker-$1"
 case "$1" in
     info) exit "${TEST_DOCKER_INFO_STATUS:-0}" ;;
+    image)
+        [[ "$2" == inspect ]]
+        tag=${!#}; tag=${tag##*/}
+        [[ -e "$TEST_RECORD/local-${tag/:/-}" ]] || exit 1
+        printf 'sha256:%064d %s linux\n' "${TEST_IMAGE_ID:-1}" "${TEST_IMAGE_ARCH:-amd64}"
+        ;;
     pull)
+        tag=${2##*/}
+        touch "$TEST_RECORD/local-${tag/:/-}"
+
         if [[ "${TEST_SIGNAL:-}" == pull ]]; then
             (sleep 0.3; touch "$TEST_RECORD/survived-signal") &
             kill -TERM "$PPID"
@@ -135,6 +149,7 @@ case "$1" in
         fi
         ;;
     save)
+        [[ -z "${TEST_SAVE_DELAY:-}" ]] || sleep "$TEST_SAVE_DELAY"
         if [[ -n "${TEST_FAIL_IMAGE:-}" && "$4" == */"$TEST_FAIL_IMAGE" ]]; then
             exit "${TEST_SAVE_STATUS:-0}"
         fi
@@ -156,7 +171,9 @@ case "$1" in
             fi
             shift
         done
-        [[ "$1" == "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" && "$2" == bash && "$3" == -s && "$4" == -- ]]
+        registry=${DOCKER_REGISTRY:-docker.1ms.run}
+        while [[ "$registry" == */ ]]; do registry=${registry%/}; done
+        [[ "$1" == "$registry/library/golang:1.25.0" && "$2" == bash && "$3" == -s && "$4" == -- ]] || exit 98
         [[ "$5" == /src && "$6" == /image.tar && -z "$7" && "$8" == /tmp ]]
         [[ -n "$source" && -n "$image" ]]
         export TEST_LAUNCHER=$PPID TEST_OS=Linux
@@ -174,6 +191,11 @@ chmod +x "$work/tools/"*
 
 run() {
     status=0
+    rm -rf "$BMC_RUNC_CACHE_DIR"
+    if [[ -z "${TEST_KEEP_IMAGES:-}" ]]; then
+        rm -rf "$BMC_IMAGE_CACHE_DIR"
+        rm -f "$TEST_RECORD"/local-*
+    fi
     rm -f "$TEST_RECORD/survived-signal" "$TEST_RECORD/test-cleanup" \
         "$TEST_RECORD/docker-pull" "$TEST_RECORD/docker-save" "$TEST_RECORD/docker"
     (cd "$repo" && /bin/bash scripts/test-integration.sh) > "$work/output" 2>&1 || status=$?
@@ -185,7 +207,7 @@ run() {
     [[ ! -e "$TEST_RECORD/container" ]]
     [[ "$(< "$repo/user image.tar")" == 'image fixture' ]]
     [[ "$(< "$repo/user bmc")" == $'#!/bin/sh\nexit 0' ]]
-    [[ "$(< "$repo/bin/runc")" == 'user runtime' ]]
+    [[ "$(< "$repo/bin/keep")" == 'user runtime' ]]
     [[ "$(< "$repo/go.mod")" == 'go 1.25.0' ]]
     [[ "$(/bin/ls -A "$repo")" == $'bin\ngo.mod\nscripts\ntools\nuser bmc\nuser image.tar' ]]
 }
@@ -196,6 +218,7 @@ printf '%s\n' sum.golang.google.cn https://goproxy.cn,direct \
     /tmp/gocache/go-mod /tmp/gocache/go-mod /tmp/gocache/go-cache > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/go-env"
 GITHUB_ACTIONS=false GOSUMDB=custom GOPROXY=custom GOPATH=custom GOMODCACHE=custom GOCACHE=custom run 0
+printf '%s\n' custom custom custom custom custom > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/go-env"
 GITHUB_ACTIONS=true GOSUMDB=original-sum GOPROXY=original-proxy GOPATH='/home/runner/go path' \
     GOMODCACHE='/home/runner/module cache' GOCACHE='/home/runner/build cache' run 0
@@ -207,12 +230,12 @@ printf '\n\n\n\n\n' > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/go-env"
 rm -f "$TEST_RECORD/curl" "$TEST_RECORD/checksum" "$TEST_RECORD/go-build" "$TEST_RECORD/go-test"
 GITHUB_ACTIONS=true BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= run 0
-printf '%s\n' '<unset>' '<unset>' '<unset>' '<unset>' '<unset>' > "$work/expected"
+printf '%s\n' sum.golang.google.cn https://goproxy.cn,direct '<unset>' '<unset>' '<unset>' > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/go-env"
 printf '%s\n' 0 linux > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/build-env"
 grep -Fxq 'https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64' "$TEST_RECORD/curl"
-grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"
+grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  ' "$TEST_RECORD/checksum"
 grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
 grep -Fxq './integration' "$TEST_RECORD/go-test"
 
@@ -246,9 +269,9 @@ printf '%s\n' 0 linux > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/build-env"
 grep -Fxq 'cmd/bmc/main.go' "$TEST_RECORD/go-build"
 grep -Fq 'v1.6.1/runc.amd64' "$TEST_RECORD/curl"
-grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"
+grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  ' "$TEST_RECORD/checksum"
 TEST_ARCH=arm64 BMC_BIN= run 0
-grep -Fq 'ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5  bin/.runc.' "$TEST_RECORD/checksum"
+grep -Fq 'ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5  ' "$TEST_RECORD/checksum"
 TEST_ARCH=other BMC_BIN= run 1
 TEST_CURL_STATUS=27 BMC_BIN= run 1
 TEST_CHECKSUM_STATUS=28 BMC_BIN= run 1
@@ -274,7 +297,7 @@ grep -q go "$work/output"
 # Linux 和 Darwin 构建都不依赖 jq，也不安装额外软件包。
 without_jq="$work/without-jq"
 mkdir "$without_jq"
-for tool in dirname uname id mktemp rm bash go cp mkdir curl sha256sum awk cat chmod ln apt-get docker; do
+for tool in dirname uname id mktemp rm bash go cp mkdir curl sha256sum awk cat chmod ln stat apt-get docker; do
     ln -s "$(command -v "$tool")" "$without_jq/$tool"
 done
 for platform in Linux Darwin; do
@@ -314,18 +337,29 @@ for TEST_OS in Linux Darwin; do
     ! grep -Fxq "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" "$TEST_RECORD/docker"
     TEST_FAIL_IMAGE=ubuntu:26.04 TEST_SAVE_STATUS=35 BMC_BIN= IMAGE_TAR= run 35
     ! grep -Fxq "${DOCKER_REGISTRY:-docker.1ms.run}/library/golang:1.25.0" "$TEST_RECORD/docker"
-    for registry in default docker.io ''; do
+    for registry in default docker.io '' docker.1ms.run/ registry.example:5000///; do
         if [[ "$registry" == default ]]; then
             unset DOCKER_REGISTRY
         else
             export DOCKER_REGISTRY=$registry
         fi
-        image="${DOCKER_REGISTRY:-docker.1ms.run}/library/alpine:3.20.3"
+        expected_registry=${DOCKER_REGISTRY:-docker.1ms.run}
+        while [[ "$expected_registry" == */ ]]; do expected_registry=${expected_registry%/}; done
+        image="$expected_registry/library/alpine:3.20.3"
         TEST_EXPECT_DISTROS=1 BMC_BIN= IMAGE_TAR= run 0
         [[ "$(grep -c '^pull$' "$TEST_RECORD/docker")" == 6 ]]
         [[ "$(grep -c '^save$' "$TEST_RECORD/docker")" == 6 ]]
+        TEST_KEEP_IMAGES=1 TEST_EXPECT_DISTROS=1 BMC_BIN= IMAGE_TAR= run 0
+        [[ ! -e "$TEST_RECORD/docker-pull" && ! -e "$TEST_RECORD/docker-save" ]]
+        TEST_KEEP_IMAGES=1 TEST_IMAGE_ID=2 TEST_EXPECT_DISTROS=1 BMC_BIN= IMAGE_TAR= run 0
+        [[ ! -e "$TEST_RECORD/docker-pull" ]]
+        [[ "$(grep -c '^save$' "$TEST_RECORD/docker")" == 6 ]]
+        TEST_EXPECT_DISTROS=1 BMC_BIN= IMAGE_TAR= run 0
         for tag in alpine:3.20.3 rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
-            [[ "$(grep -Fxc "${image%alpine:3.20.3}$tag" "$TEST_RECORD/docker")" == 2 ]]
+            [[ "$(grep -Fxc "${image%alpine:3.20.3}$tag" "$TEST_RECORD/docker")" == 4 ]] || {
+                printf '镜像参数未使用规范化仓库：%s\n' "${image%alpine:3.20.3}$tag" >&2
+                exit 1
+            }
         done
         ! grep -Fq docker.sock "$TEST_RECORD/docker"
         BMC_BIN= run 0
@@ -334,6 +368,17 @@ for TEST_OS in Linux Darwin; do
     done
 done
 unset DOCKER_REGISTRY
+
+# Docker 边界必须显式转发用户配置，不能依赖宿主继承。
+for value in custom ''; do
+    GITHUB_ACTIONS=false GOSUMDB=$value GOPROXY=$value GOPATH=$value GOMODCACHE=$value GOCACHE=$value run 0
+    printf '%s\n' "$value" "$value" "$value" "$value" "$value" > "$work/expected"
+    cmp "$work/expected" "$TEST_RECORD/go-env"
+    for variable in GITHUB_ACTIONS GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE; do
+        if [[ "$variable" == GITHUB_ACTIONS ]]; then expected_value=false; else expected_value=$value; fi
+        grep -Fxq "$variable=$expected_value" "$TEST_RECORD/docker-run"
+    done
+done
 
 # 两个平台的同一份 heredoc 都接收默认、自定义和显式为空的代理前缀。
 for TEST_OS in Linux Darwin; do
@@ -350,10 +395,69 @@ for TEST_OS in Linux Darwin; do
             "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" > "$work/expected"
         grep -Fxq "${expected_prefix}https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1" "$TEST_RECORD/api-url"
         grep -Fxq "${expected_prefix}https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.amd64" "$TEST_RECORD/curl"
-        grep -Eq '^bin/\.runc\.' "$TEST_RECORD/curl"
-        grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  bin/.runc.' "$TEST_RECORD/checksum"
+        grep -Eq '/runc\.' "$TEST_RECORD/curl"
+        grep -Fq '6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8  ' "$TEST_RECORD/checksum"
     done
 done
+rm -f "$TEST_RECORD/curl"
+cp "$repo/bin/keep" "$repo/bin/runc"
+TEST_EXISTING_RUNC=1 BMC_BIN= run 0
+[[ ! -e "$TEST_RECORD/curl" ]] || { printf '已有 runc 不应被删掉后重新下载\n' >&2; exit 1; }
+rm "$repo/bin/runc"
+# 手工镜像和五发行版目录可以一起传入，两种平台都不能丢失。
+mkdir "$work/user-distros"
+for tag in rockylinux:9 rockylinux:10 debian:13 alpine:edge ubuntu:26.04; do
+    printf 'saved %s\n' "$tag" > "$work/user-distros/${tag/:/-}.tar"
+done
+for TEST_OS in Linux Darwin; do
+    TEST_EXPECT_DISTROS=1 BMC_DISTRO_IMAGES="$work/user-distros" run 0
+    if [[ "$TEST_OS" == Darwin ]]; then
+        grep -Fxq "type=bind,src=$work/user-distros,dst=/images,readonly" "$TEST_RECORD/docker-run"
+        grep -Fxq "BMC_RUNC_CACHE_DIR=$BMC_RUNC_CACHE_DIR" "$TEST_RECORD/docker-run"
+        grep -Fxq "bmc-runc-cache:$BMC_RUNC_CACHE_DIR" "$TEST_RECORD/docker-run"
+    fi
+done
+export TEST_OS=Linux
+BMC_DISTRO_IMAGES="$work/missing-distros" run 1
+# 暖缓存仍检查摘要、类型、权限和路径链接，不能静默使用坏缓存。
+IMAGE_TAR= run 0
+archives=("$BMC_IMAGE_CACHE_DIR/"*.tar)
+printf broken >> "${archives[0]}"
+TEST_KEEP_IMAGES=1 IMAGE_TAR= run 1
+grep -q '校验失败' "$work/output"
+IMAGE_TAR= run 0
+archives=("$BMC_IMAGE_CACHE_DIR/"*.tar)
+chmod 666 "${archives[0]}"
+TEST_KEEP_IMAGES=1 IMAGE_TAR= run 1
+grep -q '其他用户写入' "$work/output"
+IMAGE_TAR= run 0
+archives=("$BMC_IMAGE_CACHE_DIR/"*.tar)
+rm "${archives[0]}"
+ln -s "$repo/user image.tar" "${archives[0]}"
+TEST_KEEP_IMAGES=1 IMAGE_TAR= run 1
+grep -q '符号链接' "$work/output"
+IMAGE_TAR= run 0
+rm -rf "$BMC_IMAGE_CACHE_DIR"
+ln -s "$work/user-distros" "$BMC_IMAGE_CACHE_DIR"
+TEST_KEEP_IMAGES=1 IMAGE_TAR= run 1
+grep -q '符号链接' "$work/output"
+rm "$BMC_IMAGE_CACHE_DIR"
+TEST_SAVE_STATUS=35 TEST_FAIL_IMAGE=alpine:3.20.3 IMAGE_TAR= run 35
+[[ -z "$(/bin/ls -A "$BMC_IMAGE_CACHE_DIR")" ]]
+IMAGE_TAR= run 0
+TEST_KEEP_IMAGES=1 TEST_IMAGE_ARCH=arm64 IMAGE_TAR= run 0
+[[ ! -e "$TEST_RECORD/docker-pull" && "$(grep -c '^save$' "$TEST_RECORD/docker")" == 6 ]]
+# 两个冷准备并发发布相同归档；结果完整且没有遗留临时文件。
+rm -rf "$BMC_IMAGE_CACHE_DIR"
+(cd "$repo"; TEST_SAVE_DELAY=0.05 IMAGE_TAR= BMC_BIN="$repo/user bmc" /bin/bash scripts/test-integration.sh) > "$work/concurrent-1" 2>&1 &
+first=$!
+(cd "$repo"; TEST_SAVE_DELAY=0.05 IMAGE_TAR= BMC_BIN="$repo/user bmc" /bin/bash scripts/test-integration.sh) > "$work/concurrent-2" 2>&1 &
+second=$!
+wait "$first" || { /bin/cat "$work/concurrent-1"; exit 1; }
+wait "$second" || { /bin/cat "$work/concurrent-2"; exit 1; }
+[[ "$(/bin/ls -A "$BMC_IMAGE_CACHE_DIR" | wc -l | tr -d ' ')" == 6 ]]
+TEST_KEEP_IMAGES=1 IMAGE_TAR= run 0
+[[ ! -e "$TEST_RECORD/docker-pull" && ! -e "$TEST_RECORD/docker-save" ]]
 export TEST_OS=Other
 run 1
 printf '%s\n' '集成测试入口自检通过'

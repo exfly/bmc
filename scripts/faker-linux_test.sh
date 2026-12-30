@@ -17,7 +17,9 @@ export TEST_METADATA="$work/runc-metadata"
 mkdir -p "$repo/tools/runc"
 printf 'module fixture/tools/runc\n\ngo 1.26.0\n\nrequire github.com/opencontainers/runc v1.6.1\n' > "$repo/tools/runc/go.mod"
 export TEST_RECORD="$work/record" PATH="$work/tools:$PATH"
-unset GITHUB_RELEASE_PROXY_PREFIX
+export TEST_SHA256SUM=$(command -v sha256sum)
+export BMC_RUNC_CACHE_DIR="$work/runc-cache" TMPDIR="$work"
+unset DOCKER_REGISTRY GITHUB_RELEASE_PROXY_PREFIX GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE
 cat > "$work/tools/docker" <<'STUB'
 #!/bin/bash
 set -euo pipefail
@@ -74,6 +76,7 @@ exit "${TEST_CURL_STATUS:-0}"
 STUB
 cat > "$work/tools/sha256sum" <<'STUB'
 #!/bin/bash
+[[ "$#" != 0 ]] || exec "$TEST_SHA256SUM"
 [[ "$*" == '-c -' ]] || exit 1
 read -r checksum file
 printf '%s %s\n' "$checksum" "$file" >> "$TEST_RECORD/checksum"
@@ -97,7 +100,7 @@ exit 99
 STUB
 chmod +x "$work/tools/"*
 # 下载只使用镜像已有工具，不提供 jq 和包管理器。
-for tool in dirname awk mkdir mktemp rm chmod ln; do
+for tool in dirname awk mkdir mktemp rm chmod ln stat cp; do
     ln -s "$(command -v "$tool")" "$work/tools/$tool"
 done
 cd "$work/elsewhere"
@@ -112,6 +115,7 @@ expected=(run --rm -it --privileged --user 0:0
 run() {
     local expected_status=$1 status=0
     shift
+    rm -rf "$BMC_RUNC_CACHE_DIR"
     rm -f "$TEST_RECORD/command" "$TEST_RECORD/curl" "$TEST_RECORD/checksum"
     PATH="$work/tools" "$repo/scripts/faker-linux.sh" "$@" > "$work/output" 2>&1 || status=$?
     [[ ! -e "$TEST_RECORD/apt-get" ]]
@@ -151,6 +155,13 @@ for prefix in '' https://mirror.example/; do
     printf '%s\0' '参数 带空格' '' > "$work/expected"
     cmp "$work/expected" "$TEST_RECORD/command"
 done
+for value in custom ''; do
+    GOSUMDB=$value GOPROXY=$value GOPATH=$value GOMODCACHE=$value GOCACHE=$value run 0 probe
+    tr '\0' '\n' < "$TEST_RECORD/docker" > "$work/docker-env"
+    for variable in GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE; do
+        grep -Fxq "$variable=$value" "$work/docker-env"
+    done
+done
 TEST_COMMAND_STATUS=37 run 37 probe
 TEST_DOCKER_STATUS=38 run 38 probe
 [[ ! -e "$TEST_RECORD/command" ]]
@@ -186,5 +197,18 @@ for content in 损坏 arm64; do
     run 1 probe
     [[ ! -e "$TEST_RECORD/command" && ! -e "$TEST_RECORD/curl" && "$(< "$repo/bin/runc")" == "$content" ]]
     grep -q '校验.*失败' "$work/output"
+done
+# 只检查镜像参数，不执行下载夹具。
+for registry in '<unset>' '' docker.1ms.run/ registry.example:5000 registry.example:5000/// docker.io docker.io///; do
+    expected=${registry:-docker.1ms.run}
+    if [[ "$registry" == '<unset>' ]]; then expected=docker.1ms.run; fi
+    while [[ "$expected" == */ ]]; do expected=${expected%/}; done
+    if [[ "$registry" == '<unset>' ]]; then
+        (unset DOCKER_REGISTRY; TEST_DOCKER_STATUS=38 run 38 probe)
+    else
+        DOCKER_REGISTRY=$registry TEST_DOCKER_STATUS=38 run 38 probe
+    fi
+    tr '\0' '\n' < "$TEST_RECORD/docker" > "$work/docker-registry"
+    grep -Fxq "$expected/library/golang:1.25.0" "$work/docker-registry"
 done
 printf '%s\n' 'faker-linux 测试通过'

@@ -14,6 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+      GOSUMDB: sum.golang.org
+      DOCKER_REGISTRY: docker.io
+      GITHUB_RELEASE_PROXY_PREFIX: ''
+      BMC_RUNC_CACHE_DIR: ${{ runner.temp }}/bmc-cache/runc
+      BMC_IMAGE_CACHE_DIR: ${{ runner.temp }}/bmc-cache/images
     steps:
     - uses: actions/checkout@v7
     - uses: actions/setup-go@v7
@@ -24,21 +31,51 @@ jobs:
       with:
         version: v2.14.0
         install-only: true
+    - name: Cache lint results
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/golangci-lint
+        key: lint-${{ runner.os }}-${{ runner.arch }}-v2.14.0-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'trusted' }}-${{ hashFiles('go.mod', 'go.sum', '.golangci.yml', '.golangci.yaml') }}
+    - name: Cache verified runtime and image archives
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/bmc-cache
+        key: integration-${{ runner.os }}-${{ runner.arch }}-official-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'trusted' }}-${{ hashFiles('tools/runc/go.mod', 'go.mod', 'go.sum', 'scripts/download-runc.sh', 'scripts/test-integration.sh') }}
     - name: Test entrypoint scripts
-      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/faker-linux_test.sh && bash scripts/build_test.sh && bash scripts/dependencies_test.sh && bash scripts/lint_test.sh && bash scripts/ci_test.sh
+      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/faker-linux_test.sh && bash scripts/build_test.sh && bash scripts/dependencies_test.sh && bash scripts/lint_test.sh && bash scripts/ci_test.sh && bash scripts/limacli_test.sh
     - name: Run CI checks
       timeout-minutes: 20
       env:
         GITHUB_RELEASE_PROXY_PREFIX: ''
         DOCKER_REGISTRY: docker.io
-      run: bash scripts/ci.sh
+      run: |
+        mkdir -p "$BMC_RUNC_CACHE_DIR" "$BMC_IMAGE_CACHE_DIR"
+        trap 'sudo chown -hR "$(id -u):$(id -g)" "$RUNNER_TEMP/bmc-cache"' EXIT
+        sudo chown -hR root:root "$RUNNER_TEMP/bmc-cache"
+        bash scripts/ci.sh
+  example:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install offline example test dependencies
+      run: brew install ansible coreutils gnu-sed
+    - name: Test offline example scripts without a VM
+      run: |
+        for test in example/ansible-docker/tests/*_test.sh; do
+          bash "$test"
+        done
   build:
-    needs: test
+    needs: [test, example]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
+      GOPROXY: https://proxy.golang.org,direct
+      GOSUMDB: sum.golang.org
       DOCKER_REGISTRY: docker.io
+      GITHUB_RELEASE_PROXY_PREFIX: ''
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
       # DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       # DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -49,7 +86,11 @@ jobs:
       uses: docker/setup-buildx-action@v4
     # - name: Docker Login
     #   run: docker login --username "$DOCKERHUB_USERNAME" --password "$DOCKERHUB_TOKEN"
+    - name: Expose BuildKit cache credentials
+      uses: crazy-max/ghaction-github-runtime@v3
     - name: Run build
+      env:
+        BUILDKIT_CACHE_SCOPE: bmc-${{ runner.os }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'trusted' }}-${{ hashFiles('go.mod', 'go.sum', 'tools/runc/go.mod', 'Dockerfile', 'docker-bake.hcl') }}
       run: bash scripts/build.sh
     - name: debug
       run: ls -alh

@@ -12,7 +12,7 @@ cp "$root/scripts/ci.sh" "$repo/scripts/"
 export TEST_REPO="$repo" TEST_RECORD="$work/record" TEST_OS=Linux TEST_UID=1000
 export PATH="$work/tools:$PATH"
 unset GITHUB_ACTIONS GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE
-unset IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY
+unset IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY BMC_DISTRO_IMAGES BMC_RUNC_CACHE_DIR BMC_IMAGE_CACHE_DIR
 cat > "$work/tools/golangci-lint" <<'STUB'
 #!/bin/bash
 set -euo pipefail
@@ -60,7 +60,7 @@ stage=${stage%.sh}
 printf '%s\n' "$stage" >> "$TEST_RECORD/order"
 if [[ "$stage" == test-integration ]]; then
     for variable in GITHUB_ACTIONS GOSUMDB GOPROXY GOPATH GOMODCACHE GOCACHE \
-        IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY; do
+        IMAGE_TAR BMC_BIN GITHUB_RELEASE_PROXY_PREFIX DOCKER_REGISTRY BMC_DISTRO_IMAGES BMC_RUNC_CACHE_DIR BMC_IMAGE_CACHE_DIR; do
         printf '%s=%s\n' "$variable" "${!variable-<unset>}"
     done > "$TEST_RECORD/env"
 fi
@@ -114,17 +114,20 @@ grep -q '不接受参数' "$work/output"
 
 # 仅集成提权，先读取调用者缓存；保留空值，不为 unset 增加默认值。
 GITHUB_ACTIONS=true GOSUMDB= GOPROXY='https://proxy.example,direct' \
-    IMAGE_TAR='image with spaces.tar' BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io run 0
+    IMAGE_TAR='image with spaces.tar' BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io \
+    BMC_DISTRO_IMAGES='distro images' BMC_RUNC_CACHE_DIR='/runner/runc cache' BMC_IMAGE_CACHE_DIR='/runner/images' run 0
 printf '%s\n' config lint test 'go GOPATH' 'go GOMODCACHE' 'go GOCACHE' sudo test-integration > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/order"
 printf '%s\n' GITHUB_ACTIONS=true GOSUMDB= GOPROXY=https://proxy.example,direct \
     'GOPATH=/runner/go path' 'GOMODCACHE=/runner/module cache' 'GOCACHE=/runner/build cache' \
-    'IMAGE_TAR=image with spaces.tar' BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io > "$work/expected"
+    'IMAGE_TAR=image with spaces.tar' BMC_BIN= GITHUB_RELEASE_PROXY_PREFIX= DOCKER_REGISTRY=docker.io \
+    'BMC_DISTRO_IMAGES=distro images' 'BMC_RUNC_CACHE_DIR=/runner/runc cache' 'BMC_IMAGE_CACHE_DIR=/runner/images' > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/env"
 run 0
 printf '%s\n' 'GITHUB_ACTIONS=<unset>' 'GOSUMDB=<unset>' 'GOPROXY=<unset>' \
     'GOPATH=/runner/go path' 'GOMODCACHE=/runner/module cache' 'GOCACHE=/runner/build cache' \
-    'IMAGE_TAR=<unset>' 'BMC_BIN=<unset>' 'GITHUB_RELEASE_PROXY_PREFIX=<unset>' 'DOCKER_REGISTRY=<unset>' > "$work/expected"
+    'IMAGE_TAR=<unset>' 'BMC_BIN=<unset>' 'GITHUB_RELEASE_PROXY_PREFIX=<unset>' 'DOCKER_REGISTRY=<unset>' \
+    'BMC_DISTRO_IMAGES=<unset>' 'BMC_RUNC_CACHE_DIR=<unset>' 'BMC_IMAGE_CACHE_DIR=<unset>' > "$work/expected"
 cmp "$work/expected" "$TEST_RECORD/env"
 TEST_GO_STATUS=25 run 25
 [[ ! -e "$TEST_RECORD/sudo" && ! -e "$TEST_RECORD/env" ]]
@@ -132,8 +135,35 @@ TEST_GO_STATUS=25 run 25
 # workflow 统一入口，环境放 step env，保留自检与 build 依赖。
 workflow="$root/.github/workflows/ci.yml"
 grep -Fq 'version: v2.14.0' "$workflow"
-grep -Fq 'needs: test' "$workflow"
-grep -Fq 'run: bash scripts/ci.sh' "$workflow"
+if ! awk '
+    /^  [[:alnum:]_-]+:/ { job = $1 }
+    job == "build:" && /^    needs:/ {
+        gsub(/[][,:]/, " ")
+        for (i = 2; i <= NF; i++) {
+            if ($i == "test") test = 1
+            if ($i == "example") example = 1
+        }
+    }
+    END { exit !(test && example) }
+' "$workflow"; then
+    printf '%s\n' 'build job 必须同时依赖 test 和 example' >&2
+    exit 1
+fi
+if ! awk '
+    /^  [[:alnum:]_-]+:/ { job = $1 }
+    job == "test:" && /^    runs-on: ubuntu-latest$/ { linux = 1 }
+    job == "test:" && /example\/ansible-docker\/tests\/|apt-get.*ansible/ { invalid = 1 }
+    job == "example:" && /^    runs-on: macos-latest$/ { macos = 1 }
+    END { exit !(linux && macos && !invalid) }
+' "$workflow"; then
+    printf '%s\n' '示例测试需要独立 macOS job，Linux test 不应运行或安装示例测试' >&2
+    exit 1
+fi
+test_job=$(awk '/^  [[:alnum:]_-]+:/ { job = $1 } job == "test:" { print }' "$workflow")
+for script in test_test run_test test-integration_test faker-linux_test build_test dependencies_test lint_test ci_test limacli_test; do
+    grep -Fq "bash scripts/$script.sh" <<< "$test_job"
+done
+grep -Fq 'bash scripts/ci.sh' "$workflow"
 grep -Fq 'timeout-minutes: 20' "$workflow"
 grep -Fq "GITHUB_RELEASE_PROXY_PREFIX: ''" "$workflow"
 grep -Fq 'DOCKER_REGISTRY: docker.io' "$workflow"
@@ -153,4 +183,20 @@ if grep -Eq 'run:.*(sudo|go build|go vet|scripts/lint.sh|scripts/test.sh|scripts
     printf '%s\n' 'workflow 不应重复入口内部检查或提权' >&2
     exit 1
 fi
+# 两个 job 都使用官方源，PR 缓存按信任域隔离。
+for setting in 'GOPROXY: https://proxy.golang.org,direct' 'GOSUMDB: sum.golang.org' \
+    'DOCKER_REGISTRY: docker.io' "GITHUB_RELEASE_PROXY_PREFIX: ''"; do
+    [[ "$(grep -Fc "$setting" "$workflow")" -ge 2 ]]
+done
+for required in 'actions/setup-go@' 'actions/cache@' 'golangci-lint' 'BMC_RUNC_CACHE_DIR:' \
+    'BMC_IMAGE_CACHE_DIR:' "github.event_name == 'pull_request'" 'BUILDKIT_CACHE_SCOPE:' \
+    'bash scripts/limacli_test.sh' 'example/ansible-docker/tests/*_test.sh'; do
+    grep -Fq "$required" "$workflow"
+done
+bake="$root/docker-bake.hcl"
+for architecture in amd64 arm64; do
+    grep -Fq "scope=\${BUILDKIT_CACHE_SCOPE}-$architecture" "$bake"
+done
+grep -Fq 'cache-from' "$bake"
+grep -Fq 'cache-to' "$bake"
 printf '%s\n' 'CI 入口自检通过'

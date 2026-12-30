@@ -19,4 +19,24 @@ esac
 
 cd "$(dirname "$0")"
 
-limactl start --param project="$PWD" "./$config"
+case "$config" in
+    lima-rocky-10.yaml)
+        variable=LIMA_ROCKY_IMAGE_BASE_URL
+        base=${LIMA_ROCKY_IMAGE_BASE_URL-https://dl.rockylinux.org/pub/rocky}
+        original='https://dl[.]rockylinux[.]org/pub/rocky' ;;
+    lima-ubuntu-26.04.yaml)
+        variable=LIMA_UBUNTU_IMAGE_BASE_URL
+        base=${LIMA_UBUNTU_IMAGE_BASE_URL-https://cloud-images.ubuntu.com/releases}
+        original='https://cloud-images[.]ubuntu[.]com/releases' ;;
+esac
+[[ "$base" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.:-]*(/[a-zA-Z0-9._~%+/-]*)?$ ]] || {
+    printf '%s 必须是非空 HTTPS 基地址，不能包含查询、空白或代码字符\n' "$variable" >&2
+    exit 1
+}
+base=${base%%+(/)}
+args=()
+# images.location 不支持 Param 模板；只把已限制字符的地址放进原生覆盖表达式。
+if [[ "$base" != "${original//\[.\]/.}" ]]; then
+    args=(--set ".images[].location |= sub(\"^$original/\"; \"$base/\")")
+fi
+limactl start --param project="$PWD" ${args[@]+"${args[@]}"} "./$config"
