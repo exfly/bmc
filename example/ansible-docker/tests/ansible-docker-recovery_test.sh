@@ -236,12 +236,11 @@ platform_check=ubuntu-check
 for tool in iptables nft; do printf '#!/bin/sh\nprintf "nf_tables\\n"\n' > "$work/tools/$tool"; done
 cat > "$work/tools/dpkg-query" <<'SH'
 #!/bin/bash
-if [[ "$*" == *'db:Status-Status'* ]]; then
+printf 'install ok installed %s\n' iptables nftables iproute2 kmod
 if [ -f "$FIXTURE/packages" ]; then
-    while IFS= read -r package; do printf '%s %s\n' "${PACKAGE_STATE:-installed}" "$package"; done < "$FIXTURE/packages"
-fi
-else
-    printf "install ok installed\\n"
+    while IFS= read -r package || [[ -n "$package" ]]; do
+        printf 'install ok %s %s\n' "${PACKAGE_STATE:-installed}" "$package"
+    done < "$FIXTURE/packages"
 fi
 SH
 for tool in rpm rpmkeys dnf getenforce setenforce; do

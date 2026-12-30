@@ -3,13 +3,12 @@
   ansible.builtin.shell: |
     set -euo pipefail
     command -v dpkg-query || { echo '缺少工具：dpkg-query' >&2; exit 1; }
-    packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n')
-    packages=$(printf '%s\n' "$packages" | awk '$1 == "installed" {print $2}')
-    if printf '%s\n' "$packages" | grep -E '^(docker.*|moby.*|containerd.*)$' > /dev/null; then
+    packages=$(dpkg-query -W -f='${Status} ${Package}\n') || { echo '无法查询 Ubuntu 软件包状态' >&2; exit 1; }
+    if printf '%s\n' "$packages" | awk '$3 == "installed" {print $4}' | grep -E '^(docker.*|moby.*|containerd.*)$' > /dev/null; then
       echo '已有 Docker/containerd 系统包' >&2; exit 1
     fi
     for package in iptables nftables iproute2 kmod; do
-      test "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed' || {
+      printf '%s\n' "$packages" | grep -Fx "install ok installed $package" > /dev/null || {
         echo "Ubuntu 缺少已安装依赖 ${package}，停止离线安装，不运行 APT" >&2; exit 1;
       }
     done

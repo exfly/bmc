@@ -32,6 +32,12 @@
 
     - name: 收集目标系统信息
       ansible.builtin.setup:
+        gather_subset:
+          - '!all'
+          - '!min'
+          - platform
+          - distribution
+          - service_mgr
 
     - name: 限定已验证的目标系统
       ansible.builtin.assert:
