@@ -255,8 +255,8 @@ for package in docker-ce moby-engine containerd.io; do
     grep -Fq "已有 Docker/containerd 系统包" "$work/ubuntu.log" || fail "缺少冲突错误说明"
     UBUNTU_PACKAGES="config-files $package" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || fail "残留配置不应冲突"
 done
-if BACKEND=legacy bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail '接受 legacy iptables'; fi
-for module in overlay br_netfilter nf_tables; do
+BACKEND=legacy bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || fail '原生 nftables 不应依赖 iptables 后端'
+for module in overlay br_netfilter nf_tables nf_conntrack nf_nat nft_chain_nat nft_masq veth bridge; do
     if MISSING_MODULE="$module" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "接受缺模块 $module"; fi
     grep -Fq "$module" "$work/ubuntu.log" || fail '缺模块没有明确错误'
 done

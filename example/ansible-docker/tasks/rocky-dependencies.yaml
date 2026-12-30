@@ -94,7 +94,7 @@
   ansible.builtin.shell: |
     set -euo pipefail
     missing=false
-    for module in overlay br_netfilter nf_tables; do
+    for module in overlay br_netfilter nf_tables nf_conntrack nf_nat nft_chain_nat nft_masq veth bridge; do
       if ! modprobe -n "$module" > /dev/null 2>&1; then missing=true; fi
     done
     if "$missing"; then

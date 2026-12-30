@@ -5,6 +5,7 @@ bash "$root/example/ansible-docker/tests/ansible-docker-mirrors_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-sources_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-rpm_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-kernel_test.sh"
+bash "$root/example/ansible-docker/tests/ansible-docker-nftables_test.sh"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -330,6 +331,7 @@ for setting in 'Delegate=yes' 'KillMode=process' 'Restart=always' 'Environment=P
 cat > "$work/daemon.json" <<'JSON'
 {
     "data-root": "/data/docker",
+    "firewall-backend": "nftables",
     "experimental": true,
     "live-restore": true,
     "registry-mirrors": [],
