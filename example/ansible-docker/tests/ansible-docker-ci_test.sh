@@ -23,7 +23,7 @@ out="$(dirname "$0")/artifacts/$EXPECTED_ARCH"
 mkdir -p "$out"
 [[ ! -f "$RUNTIME_FIXTURE" ]] || cp "$RUNTIME_FIXTURE" "$out/ansible-runtime-$EXPECTED_ARCH.tar"
 [[ ! -f "$BMC_FIXTURE" ]] || cp -p "$BMC_FIXTURE" "$out/bmc-$EXPECTED_ARCH"
-cp "$BUNDLE_FIXTURE" "$out/docker-offline-29.9.3-$EXPECTED_ARCH.tar.gz"
+cp "$BUNDLE_FIXTURE" "$out/docker-offline-29.10.2-$EXPECTED_ARCH.tar.gz"
 rocky="$out/rocky-deps-10-$EXPECTED_ARCH.tar.gz"
 rm -rf "$rocky"
 case "${ROCKY_BUNDLE_KIND:-valid}" in

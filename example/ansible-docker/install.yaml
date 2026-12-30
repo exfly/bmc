@@ -10,11 +10,11 @@
       x86_64:
         arch: amd64
         machine: 3e00
-        checksum: 3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
+        checksum: 6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
       aarch64:
         arch: arm64
         machine: b700
-        checksum: 1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2
+        checksum: 99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
     docker_platform: "{{ docker_platforms[ansible_facts.architecture] }}"
     docker_binaries:
       - containerd
@@ -187,7 +187,7 @@
 
     - name: 上传完整离线归档
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/artifacts/{{ docker_arch }}/docker-offline-29.9.3-{{ docker_arch }}.tar.gz"
+        src: "{{ playbook_dir }}/artifacts/{{ docker_arch }}/docker-offline-29.10.2-{{ docker_arch }}.tar.gz"
         dest: "{{ docker_stage }}/bundle.tar.gz"
         owner: root
         group: root
@@ -218,7 +218,7 @@
       ansible.builtin.shell: |
         set -euo pipefail
         sha256sum -c SHA256SUMS
-        echo '{{ docker_platform.checksum }}  docker-29.9.3.tgz' | sha256sum -c -
+        echo '{{ docker_platform.checksum }}  docker-29.10.2.tgz' | sha256sum -c -
       args:
         chdir: "{{ docker_payload }}"
         executable: /bin/bash
@@ -226,7 +226,7 @@
 
     - name: 展开已校验的 Docker 原始静态包
       ansible.builtin.unarchive:
-        src: "{{ docker_payload }}/docker-29.9.3.tgz"
+        src: "{{ docker_payload }}/docker-29.10.2.tgz"
         dest: "{{ docker_payload }}"
         remote_src: true
         owner: root
@@ -241,7 +241,7 @@
           test "$(od -An -tx1 -j18 -N2 "docker/$binary" | tr -d ' \n')" = {{ docker_platform.machine }}
         done
         export PATH="{{ docker_payload }}/docker:$PATH"
-        docker/dockerd --version | grep -F '29.9.3'
+        docker/dockerd --version | grep -F '29.10.2'
         docker/dockerd --validate --config-file daemon.json
       args:
         chdir: "{{ docker_payload }}"

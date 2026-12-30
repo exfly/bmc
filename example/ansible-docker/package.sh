@@ -11,7 +11,7 @@ fail() { printf '[ansible-docker] %s\n' "$*" >&2; stack_error 1; }
 log() { printf '[ansible-docker] %s\n' "$*"; }
 root=$(cd "$(dirname "$0")" && pwd -P)
 project=$(cd "$root/../.." && pwd -P)
-version=29.9.3
+version=29.10.2
 # 清华 HTTPS 下载内容的固定摘要，非 Docker 官方签名或独立来源证明。
 key_checksum=7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831
 DOCKER_STATIC_MIRROR=${DOCKER_STATIC_MIRROR-https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable}
@@ -35,10 +35,10 @@ check_prerequisites() {
     case "$(uname -m)" in
         x86_64|amd64)
             arch=amd64; rpm_arch=x86_64; machine_expected=3e00
-            checksum=3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973 ;;
+            checksum=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 ;;
         aarch64|arm64)
             arch=arm64; rpm_arch=aarch64; machine_expected=b700
-            checksum=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2 ;;
+            checksum=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f ;;
         *) fail '不支持的宿主架构' ;;
     esac
     if [[ -n "${ROCKY_KERNEL_VERSION:-}" ]]; then

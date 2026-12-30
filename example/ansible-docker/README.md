@@ -2,7 +2,16 @@
 
 bmc 运行 Ansible runtime，再经 SSH 安装 Docker。支持 Rocky Linux 10 和 Ubuntu 26.04，架构为 x86_64/aarch64，服务管理器为 systemd。
 
-Docker 固定为 29.9.3，不代表最新版本。只安装 `docker.service`，由 dockerd 启动 containerd，使用默认 Unix socket。不会创建 `containerd.service` 或 `docker.socket`，也不会把 SSH 用户加入 docker 组。
+Docker 固定为 29.10.2。2026-12-30 检查时，这是[官方最新稳定版](https://docs.docker.com/engine/release-notes/29/#29102)，发布于 2026-12-10。只安装 `docker.service`，由 dockerd 启动 containerd，使用默认 Unix socket。不会创建 `containerd.service` 或 `docker.socket`，也不会把 SSH 用户加入 docker 组。
+
+静态包及 SHA256 来自 Docker 官方 HTTPS 目录，打包和安装使用相同的固定摘要：
+
+| 架构 | 官方静态包 | SHA256（[x86_64](https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz.sha256)、[aarch64](https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz.sha256)） |
+| --- | --- | --- |
+| amd64 | [docker-29.10.2.tgz](https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz) | `6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9` |
+| arm64 | [docker-29.10.2.tgz](https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz) | `99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f` |
+
+默认仍从清华镜像下载，使用上述官方摘要检查内容；HTTPS 摘要不等于独立签名。
 
 > 静态安装不自动获得安全更新，需要手动准备新包并维护固定版本与摘要。本示例没有验证其他发行版，也不承诺生产适用。
 >

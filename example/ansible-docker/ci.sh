@@ -49,7 +49,7 @@ check_artifacts() {
     log '检查新生成的产物'
     runtime="$root/artifacts/$arch/ansible-runtime-$arch.tar"
     bmc="$root/artifacts/$arch/bmc-$arch"
-    bundle="$root/artifacts/$arch/docker-offline-29.9.3-$arch.tar.gz"
+    bundle="$root/artifacts/$arch/docker-offline-29.10.2-$arch.tar.gz"
     [[ -f "$runtime" && ! -L "$runtime" && -r "$runtime" ]] || fail "缺少普通 runtime 文件：$runtime"
     command -v plutil > /dev/null || fail 'runtime 预检缺少平台工具 plutil'
     tar -tf "$runtime" > /dev/null || fail 'runtime tar 归档损坏'
@@ -129,7 +129,7 @@ install_and_verify() {
         if [[ "$pass" == 1 ]]; then pid=$current_pid; else [[ "$pid" == "$current_pid" ]] || fail '第二遍安装改变了 Docker MainPID'; fi
         log "检查 Docker 服务端版本和服务 vm=$vm pass=$pass"
         limactl shell "$vm" sudo bash -c \
-            'set -euo pipefail; /usr/local/bin/docker version; test "$(/usr/local/bin/docker version --format "{{.Server.Version}}")" = 29.9.3; systemctl is-active docker; systemctl is-enabled docker; test "$(/usr/local/bin/docker info --format "{{.DockerRootDir}}")" = /data/docker; test -S /var/run/docker.sock; parent=$(systemctl show docker.service -p MainPID --value); pgrep -P "$parent" -x containerd'
+            'set -euo pipefail; /usr/local/bin/docker version; test "$(/usr/local/bin/docker version --format "{{.Server.Version}}")" = 29.10.2; systemctl is-active docker; systemctl is-enabled docker; test "$(/usr/local/bin/docker info --format "{{.DockerRootDir}}")" = /data/docker; test -S /var/run/docker.sock; parent=$(systemctl show docker.service -p MainPID --value); pgrep -P "$parent" -x containerd'
     done
     log "检查原生 nftables 表、本地容器 DNS/HTTP 和发布端口 vm=$vm"
     limactl shell "$vm" sudo bash -s -- "$arch" <<'SH'

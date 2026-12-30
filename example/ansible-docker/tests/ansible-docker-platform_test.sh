@@ -211,7 +211,7 @@ facts() {
         -e "distribution=$1" -e "release=$2" -e "bundle_suffix=$3" \
         -e 'ansible_python_interpreter={{ ansible_playbook_python }}' > "$work/facts.log" 2>&1
 }
-facts Ubuntu 26.04 'docker-offline-29.9.3-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Ubuntu facts 或发行版分支不正确'; }
+facts Ubuntu 26.04 'docker-offline-29.10.2-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Ubuntu facts 或发行版分支不正确'; }
 cat > "$work/tools/dpkg-query" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$RECORD"
@@ -274,7 +274,7 @@ for state in Enforcing Permissive Disabled; do
 done
 if SELINUX_STATE=Enforcing SETENFORCE_STATUS=1 bash "$work/selinux.sh" > "$work/selinux.log" 2>&1; then fail '忽略 setenforce 失败'; fi
 mkdir "$work/payload"
-printf fixture-docker > "$work/payload/docker-29.9.3.tgz"
+printf fixture-docker > "$work/payload/docker-29.10.2.tgz"
 printf unit > "$work/payload/docker.service"
 printf '{}' > "$work/payload/daemon.json"
 mkdir -p "$work/rocky-payload/rpms" "$work/rocky-payload/repodata"
@@ -283,19 +283,19 @@ printf key > "$work/rocky-payload/RPM-GPG-KEY-Rocky-10"
 printf kernel > "$work/rocky-payload/kernel-version"
 printf packages > "$work/rocky-payload/packages.txt"
 printf repository > "$work/rocky-payload/repodata/repomd.xml"
-checksum=$(shasum -a 256 "$work/payload/docker-29.9.3.tgz"); checksum=${checksum%% *}
+checksum=$(shasum -a 256 "$work/payload/docker-29.10.2.tgz"); checksum=${checksum%% *}
 script=$(< "$work/checksums.sh")
-printf '%s\n' "${script//1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2/$checksum}" > "$work/checksums.sh"
+printf '%s\n' "${script//99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f/$checksum}" > "$work/checksums.sh"
 ! grep -Eq '\b(rpm|rpmkeys|dnf|apt|apt-get)\b' "$work/checksums.sh" || fail 'Ubuntu 校验调用了包管理器'
-(cd "$work/payload"; shasum -a 256 docker-29.9.3.tgz docker.service daemon.json > SHA256SUMS; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1 || fail 'Ubuntu 无 Rocky 材料时未通过校验'
+(cd "$work/payload"; shasum -a 256 docker-29.10.2.tgz docker.service daemon.json > SHA256SUMS; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1 || fail 'Ubuntu 无 Rocky 材料时未通过校验'
 printf corrupt >> "$work/payload/docker.service"
 if (cd "$work/payload"; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1; then fail 'Ubuntu 接受损坏材料'; fi
-(cd "$work/payload"; shasum -a 256 docker-29.9.3.tgz docker.service daemon.json > SHA256SUMS)
+(cd "$work/payload"; shasum -a 256 docker-29.10.2.tgz docker.service daemon.json > SHA256SUMS)
 
-printf corrupt >> "$work/payload/docker-29.9.3.tgz"
-(cd "$work/payload"; shasum -a 256 docker-29.9.3.tgz docker.service daemon.json > SHA256SUMS)
+printf corrupt >> "$work/payload/docker-29.10.2.tgz"
+(cd "$work/payload"; shasum -a 256 docker-29.10.2.tgz docker.service daemon.json > SHA256SUMS)
 if (cd "$work/payload"; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1; then fail 'Ubuntu 未检查 Docker 固定摘要'; fi
-facts Rocky 10.3 'docker-offline-29.9.3-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Rocky Disabled facts 应通过'; }
+facts Rocky 10.3 'docker-offline-29.10.2-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Rocky Disabled facts 应通过'; }
 key_hash=$(shasum -a 256 "$work/rocky-payload/RPM-GPG-KEY-Rocky-10"); key_hash=${key_hash%% *}
 script=$(< "$work/rocky-checksums.sh")
 printf '%s\n' "${script//7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831/$key_hash}" > "$work/rocky-checksums.sh"
@@ -321,7 +321,7 @@ printf wrong-key > "$work/rocky-payload/RPM-GPG-KEY-Rocky-10"
 rocky_sums
 if rocky_check; then fail 'Rocky 忽略固定公钥摘要'; fi
 for config in '{}' '{"data-root":"/var/lib/docker"}' '{"data-root":"/custom/docker"}'; do
-    if facts Ubuntu 26.04 docker-offline-29.9.3-arm64.tar.gz "$config"; then fail '接受改变已有 data-root'; fi
+    if facts Ubuntu 26.04 docker-offline-29.10.2-arm64.tar.gz "$config"; then fail '接受改变已有 data-root'; fi
     grep -Fq '不迁移已有 Docker 数据根目录' "$work/facts.log" || fail '数据根目录错误说明不正确'
 done
 for pair in 'Ubuntu 26.10' 'Ubuntu 24.04' 'Rocky 9.7' 'Debian 13'; do
