@@ -188,8 +188,33 @@ for setting in 'GOPROXY: https://proxy.golang.org,direct' 'GOSUMDB: sum.golang.o
     'DOCKER_REGISTRY: docker.io' "GITHUB_RELEASE_PROXY_PREFIX: ''"; do
     [[ "$(grep -Fc "$setting" "$workflow")" -ge 2 ]]
 done
-for required in 'actions/setup-go@' 'actions/cache@' 'golangci-lint' 'BMC_RUNC_CACHE_DIR:' \
-    'BMC_IMAGE_CACHE_DIR:' "github.event_name == 'pull_request'" 'BUILDKIT_CACHE_SCOPE:' \
+# job env 不支持 runner 上下文；缓存变量必须在 checkout 后、缓存和检查前初始化。
+if ! awk '
+    /^  [[:alnum:]_-]+:/ { job = $1; job_env = 0 }
+    /^    env:/ { job_env = 1; next }
+    /^    [^ ]/ { job_env = 0 }
+    job_env && /runner\./ { invalid = 1 }
+    job == "test:" && /uses: actions\/checkout@/ { checkout = NR }
+    job == "test:" && /name: Initialize cache directories$/ { init = NR }
+    job == "test:" && (/uses: actions\/cache@/ || /name: Run CI checks$/) {
+        if (!checkout || !init || checkout >= init || init >= NR) invalid = 1
+    }
+    END { exit (invalid || !init) }
+' "$workflow"; then
+    printf '%s\n' '缓存变量必须通过 checkout 后的 step 初始化，job env 不得引用 runner' >&2
+    exit 1
+fi
+awk '
+    /^    - / { init = /name: Initialize cache directories$/; next }
+    init && /^      run: \|$/ { run = 1; next }
+    init && run && /^        / { sub(/^        /, ""); print }
+' <<< "$test_job" > "$work/cache-init.sh"
+RUNNER_TEMP="$work/runner temp" GITHUB_ENV="$work/github env" /bin/bash -eu "$work/cache-init.sh"
+printf 'BMC_RUNC_CACHE_DIR=%s/bmc-cache/runc\nBMC_IMAGE_CACHE_DIR=%s/bmc-cache/images\n' \
+    "$work/runner temp" "$work/runner temp" > "$work/expected"
+cmp "$work/expected" "$work/github env"
+for required in 'actions/setup-go@' 'actions/cache@' 'golangci-lint' \
+    "github.event_name == 'pull_request'" 'BUILDKIT_CACHE_SCOPE:' \
     'bash scripts/limacli_test.sh' 'example/ansible-docker/tests/*_test.sh'; do
     grep -Fq "$required" "$workflow"
 done

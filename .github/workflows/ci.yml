@@ -19,10 +19,11 @@ jobs:
       GOSUMDB: sum.golang.org
       DOCKER_REGISTRY: docker.io
       GITHUB_RELEASE_PROXY_PREFIX: ''
-      BMC_RUNC_CACHE_DIR: ${{ runner.temp }}/bmc-cache/runc
-      BMC_IMAGE_CACHE_DIR: ${{ runner.temp }}/bmc-cache/images
     steps:
     - uses: actions/checkout@v7
+    - name: Initialize cache directories
+      run: |
+        printf 'BMC_RUNC_CACHE_DIR=%s/bmc-cache/runc\nBMC_IMAGE_CACHE_DIR=%s/bmc-cache/images\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
