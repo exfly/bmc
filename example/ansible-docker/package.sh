@@ -68,7 +68,7 @@ build_bmc() {
     log "构建 bmc arch=$arch"
     local -a base_args=()
     if [[ -n "${go_base:-}" ]]; then base_args=(--set "build-$arch.contexts.$go_image=docker-image://$go_base"); fi
-    bash "$project/scripts/build.sh" "build-$arch" "${base_args[@]}" --set "build-$arch.output=type=local,dest=$work/bmc" || fail 'bmc 构建失败'
+    bash "$project/scripts/build.sh" "build-$arch" ${base_args[@]+"${base_args[@]}"} --set "build-$arch.output=type=local,dest=$work/bmc" || fail 'bmc 构建失败'
     local binary="$work/bmc/bmc-$arch"
     [[ -f "$binary" && ! -L "$binary" && -x "$binary" &&
        "$(od -An -tx1 -N6 "$binary" | tr -d ' \n')" == 7f454c460201 &&
@@ -156,7 +156,7 @@ build_runtime() {
     # runtime Dockerfile 无 COPY；只送入 Dockerfile，避免上传离线大包。
     local -a base_args=()
     if [[ -n "${debian_base:-}" ]]; then base_args=(--build-context "$registry/library/debian:13=docker-image://$debian_base"); fi
-    docker build --platform "linux/$arch" "${base_args[@]}" -t "$image" \
+    docker build --platform "linux/$arch" ${base_args[@]+"${base_args[@]}"} -t "$image" \
         --build-arg "DOCKER_REGISTRY=$registry" \
         --build-arg "DEBIAN_MIRROR=$DEBIAN_MIRROR" \
         --build-arg "DEBIAN_SECURITY_MIRROR=$DEBIAN_SECURITY_MIRROR" - < "$root/Dockerfile" || fail 'runtime 构建失败'
