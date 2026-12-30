@@ -19,6 +19,8 @@ bash example/ansible-docker/package.sh
 
 ## 使用方法
 
+`install.yaml` 是唯一入口，会静态导入 `tasks/` 中的平台依赖任务。复制或运行示例时，必须保留整个 `tasks/` 目录及其相对位置。下面的命令挂载整个示例目录，无需修改。
+
 ```bash
 ssh-keygen -t ed25519 -a 256 -C "example@example.com"
 cat /root/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys

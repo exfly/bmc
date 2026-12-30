@@ -14,7 +14,7 @@ esac
 check_prerequisites() {
     log '预检 VM、共享目录和单个 Lima identity'
     command -v limactl > /dev/null || fail '缺少 limactl'
-    for file in package.sh inventory.ini install.yaml; do
+    for file in package.sh inventory.ini install.yaml tasks/ubuntu-dependencies.yaml tasks/rocky-dependencies.yaml; do
         [[ -f "$root/$file" && -r "$root/$file" ]] || fail "缺少文件：$file"
     done
     for vm in "${vms[@]}"; do
@@ -60,6 +60,9 @@ check_artifacts() {
        "$(od -An -tx1 -j18 -N2 "$bmc" | tr -d ' \n')" == "$machine_expected" ]] || fail 'bmc 必须是对应架构的 Linux ELF'
     [[ -f "$bundle" && ! -L "$bundle" && -r "$bundle" ]] || fail "缺少普通 Docker 离线包：$bundle"
     tar -tzf "$bundle" > /dev/null || fail 'Docker 离线包损坏'
+    rocky_bundle="$root/artifacts/$arch/rocky-deps-10-$arch.tar.gz"
+    [[ -f "$rocky_bundle" && ! -L "$rocky_bundle" && -r "$rocky_bundle" ]] || fail "缺少普通 Rocky 离线包：$rocky_bundle"
+    tar -tzf "$rocky_bundle" > /dev/null || fail 'Rocky 离线包损坏'
 }
 
 check_shared() {

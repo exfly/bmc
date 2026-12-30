@@ -5,12 +5,13 @@ bash "$root/example/ansible-docker/tests/ansible-docker-mirrors_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-sources_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-rpm_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-kernel_test.sh"
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 mkdir -p "$work/project/example/ansible-docker/files" "$work/project/scripts" "$work/bin" "$work/fixture/docker"
 example="$work/project/example/ansible-docker"
 cp "$root/example/ansible-docker/"{package.sh,install.yaml,Dockerfile} "$example/"
+cp -R "$root/example/ansible-docker/tasks" "$example/"
 cp "$root/example/ansible-docker/files/"{daemon.json,docker.service} "$example/files/"
 cp "$root/scripts/build.sh" "$work/project/scripts/"
 cp "$root/go.mod" "$work/project/"
@@ -69,17 +70,17 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$HOST_ARCH"\n' > "$work/bin/uname"
 printf '#!/bin/sh\nprintf "禁止调用 Lima\\n" >&2\nexit 99\n' > "$work/bin/limactl"
 cat > "$work/bin/mv" <<'SH'
 #!/usr/bin/env bash
-if [[ "${PUBLISH_FAIL:-0}" == 1 && "$1" == */ready/rocky-deps ]]; then
+if [[ "${PUBLISH_FAIL:-0}" == 1 && "$1" == */ready/${PUBLISH_PRODUCT:-rocky-deps} ]]; then
     printf '模拟发布失败\n' >&2
     exit 26
 fi
-if [[ "$2" == */previous/rocky-deps && "${SIGNAL_AT:-}" == before-backup ]]; then
+if [[ "$2" == */previous/${PUBLISH_PRODUCT:-rocky-deps} && "${SIGNAL_AT:-}" == before-backup ]]; then
     kill -s "$PUBLISH_SIGNAL" "$PPID"
     exit 0
 fi
 /bin/mv "$@" || exit "$?"
-if [[ ( "$2" == */previous/rocky-deps && "${SIGNAL_AT:-}" == after-backup ) ||
-      ( "$1" == */ready/rocky-deps && "${SIGNAL_AT:-}" == after-publish ) ]]; then
+if [[ ( "$2" == */previous/${PUBLISH_PRODUCT:-rocky-deps} && "${SIGNAL_AT:-}" == after-backup ) ||
+      ( "$1" == */ready/${PUBLISH_PRODUCT:-rocky-deps} && "${SIGNAL_AT:-}" == after-publish ) ]]; then
     kill -s "$PUBLISH_SIGNAL" "$PPID"
 fi
 SH
@@ -135,11 +136,25 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     mkdir "$work/$HOST_ARCH"
     tar -xzf "$output" -C "$work/$HOST_ARCH"
     tar -tvzf "$output" | grep -Eq '^drwx------ .* \./$' || fail '归档根目录必须为 0700'
-    for member in docker-29.9.3.tgz docker.service daemon.json SHA256SUMS RPM-GPG-KEY-Rocky-10 kernel-version packages.txt repodata/repomd.xml "rpms/iptables-nft-fixture.$RPM_ARCH.rpm"; do
-        [[ -f "$work/$HOST_ARCH/$member" ]] || fail "归档缺少 $member"
+    for member in docker-29.9.3.tgz docker.service daemon.json SHA256SUMS; do
+        [[ -f "$work/$HOST_ARCH/$member" ]] || fail "Docker 归档缺少 $member"
         [[ "$member" == SHA256SUMS ]] || grep -Fq "  $member" "$work/$HOST_ARCH/SHA256SUMS" || fail "摘要缺少 $member"
     done
     (cd "$work/$HOST_ARCH"; shasum -a 256 -c SHA256SUMS) > /dev/null
+    for member in RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms repodata; do
+        [[ ! -e "$work/$HOST_ARCH/$member" ]] || fail "Docker 归档混入 Rocky 材料 $member"
+    done
+    rocky_archive="$artifacts/rocky-deps-10-$ARCH.tar.gz"
+    tar -tvzf "$rocky_archive" | grep -Eq '^drwx------ .* \./$' || fail 'Rocky 归档根目录必须为 0700'
+    mkdir "$work/$HOST_ARCH-rocky"
+    tar -xzf "$rocky_archive" -C "$work/$HOST_ARCH-rocky"
+    for member in RPM-GPG-KEY-Rocky-10 kernel-version packages.txt repodata/repomd.xml "rpms/iptables-nft-fixture.$RPM_ARCH.rpm"; do
+        [[ -f "$work/$HOST_ARCH-rocky/$member" ]] || fail "Rocky 归档缺少 $member"
+        grep -Fq "  $member" "$work/$HOST_ARCH-rocky/SHA256SUMS" || fail "Rocky 摘要缺少 $member"
+    done
+    [[ ! -e "$work/$HOST_ARCH-rocky/docker-29.9.3.tgz" ]] || fail 'Rocky 归档混入 Docker'
+    (cd "$work/$HOST_ARCH-rocky"; shasum -a 256 -c SHA256SUMS) > /dev/null
+    cmp "$artifacts/rocky-deps/SHA256SUMS" "$work/$HOST_ARCH-rocky/SHA256SUMS"
     [[ $(find "$artifacts" -maxdepth 1 -name 'docker-offline-*.tar.gz' | wc -l | tr -d ' ') == 1 ]] || fail '每架构应只生成一个 Docker 离线归档'
     [[ ! -e "$work/$HOST_ARCH/metadata" && ! -e "$artifacts/rocky-deps/metadata" ]] || fail '仍生成 metadata'
     ! grep -Fq metadata "$work/$HOST_ARCH/SHA256SUMS" || fail '摘要仍包含 metadata'
@@ -157,23 +172,29 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
         unset "$setting"
         [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail "$setting 破坏旧材料"
     done
-    for SIGNAL_AT in after-backup before-backup after-publish; do
-        for PUBLISH_SIGNAL in TERM INT; do
-            status=0
-            SIGNAL_AT="$SIGNAL_AT" PUBLISH_SIGNAL="$PUBLISH_SIGNAL" run_package > "$work/error" 2>&1 || status=$?
-            case "$PUBLISH_SIGNAL" in TERM) expected=143 ;; INT) expected=130 ;; esac
-            [[ "$status" == "$expected" ]] || fail "$SIGNAL_AT $PUBLISH_SIGNAL 退出码应为 $expected，实际为 $status"
-            [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail "$SIGNAL_AT $PUBLISH_SIGNAL 破坏旧材料"
+    for PUBLISH_PRODUCT in rocky-deps "rocky-deps-10-$ARCH.tar.gz"; do
+        export PUBLISH_PRODUCT
+        PUBLISH_FAIL=1 reject '失败'
+        [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail "$PUBLISH_PRODUCT 发布失败破坏旧材料"
+        for SIGNAL_AT in after-backup before-backup after-publish; do
+            for PUBLISH_SIGNAL in TERM INT; do
+                status=0
+                SIGNAL_AT="$SIGNAL_AT" PUBLISH_SIGNAL="$PUBLISH_SIGNAL" run_package > "$work/error" 2>&1 || status=$?
+                case "$PUBLISH_SIGNAL" in TERM) expected=143 ;; INT) expected=130 ;; esac
+                [[ "$status" == "$expected" ]] || fail "$SIGNAL_AT $PUBLISH_SIGNAL 退出码应为 $expected，实际为 $status"
+                [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail "$SIGNAL_AT $PUBLISH_SIGNAL 破坏旧材料"
+            done
         done
+        mv "$artifacts/$PUBLISH_PRODUCT" "$work/previous-deps"
+        without_deps=$(find "$artifacts" -type f -exec cksum {} \; | sort)
+        status=0
+        SIGNAL_AT=after-publish PUBLISH_SIGNAL=TERM run_package > "$work/error" 2>&1 || status=$?
+        [[ "$status" == 143 ]] || fail '首次发布后 TERM 退出码应为 143'
+        [[ ! -e "$artifacts/$PUBLISH_PRODUCT" ]] || fail '首次发布被中断后未删除新材料'
+        [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$without_deps" ]] || fail '首次发布被中断后破坏旧材料'
+        mv "$work/previous-deps" "$artifacts/$PUBLISH_PRODUCT"
     done
-    mv "$artifacts/rocky-deps" "$work/previous-deps"
-    without_deps=$(find "$artifacts" -type f -exec cksum {} \; | sort)
-    status=0
-    SIGNAL_AT=after-publish PUBLISH_SIGNAL=TERM run_package > "$work/error" 2>&1 || status=$?
-    [[ "$status" == 143 ]] || fail '首次发布后 TERM 退出码应为 143'
-    [[ ! -e "$artifacts/rocky-deps" ]] || fail '首次发布被中断后未删除新材料'
-    [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$without_deps" ]] || fail '首次发布被中断后破坏旧材料'
-    mv "$work/previous-deps" "$artifacts/rocky-deps"
+    unset PUBLISH_PRODUCT
     BMC_BAD=1 reject 'ELF'
     RUNTIME_ARCH=wrong reject 'runtime'
     KEY_BAD=1 reject '公钥'
@@ -184,7 +205,7 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail '校验失败破坏旧材料'
     prepare
     run_package > /dev/null
-    for name in "docker-offline-29.9.3-$ARCH.tar.gz" "bmc-$ARCH" "ansible-runtime-$ARCH.tar" rocky-deps; do
+    for name in "docker-offline-29.9.3-$ARCH.tar.gz" "rocky-deps-10-$ARCH.tar.gz" "bmc-$ARCH" "ansible-runtime-$ARCH.tar" rocky-deps; do
         mv "$artifacts/$name" "$work/previous"
         printf untouched > "$work/sentinel"
         ln -s "$work/sentinel" "$artifacts/$name"
@@ -233,7 +254,7 @@ cat > "$work/facts.yaml" <<'YAML'
     - ansible.builtin.set_fact:
         docker_platforms: "{{ source.vars.docker_platforms }}"
     - ansible.builtin.copy:
-        content: "{{ source.pre_tasks | rejectattr('name', 'in', ['收集目标系统信息', '检查内核、磁盘、工具和现有安装冲突']) | list | to_nice_yaml }}"
+        content: "{{ source.pre_tasks | rejectattr('name', 'in', ['收集目标系统信息', '检查现有安装安全保护']) | list | to_nice_yaml }}"
         dest: "{{ fixture }}/selection.yaml"
       delegate_to: localhost
       vars:
@@ -244,6 +265,21 @@ cat > "$work/facts.yaml" <<'YAML'
           - docker_arch == expected_arch
           - docker_platforms[target_arch].machine == expected_machine
           - docker_platforms[target_arch].checksum == expected_checksum
+    - ansible.builtin.copy:
+        content: "{{ ((lookup('file', source_playbook | dirname ~ '/tasks/rocky-dependencies.yaml') | from_yaml) | selectattr('name', 'equalto', '上传 Rocky 独立离线归档') | first)['ansible.builtin.copy'].src }}"
+        dest: "{{ fixture }}/rocky.raw"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+    - ansible.builtin.template:
+        src: "{{ fixture }}/rocky.raw"
+        dest: "{{ fixture }}/rocky.path"
+      delegate_to: localhost
+      vars:
+        ansible_connection: local
+    - ansible.builtin.assert:
+        that:
+          - lookup('file', fixture ~ '/rocky.path') == playbook_dir ~ '/artifacts/' ~ expected_arch ~ '/rocky-deps-10-' ~ expected_arch ~ '.tar.gz'
     - ansible.builtin.copy:
         content: "{{ (source.tasks | selectattr('name', 'equalto', '上传完整离线归档') | first)['ansible.builtin.copy'].src }}"
         dest: "{{ fixture }}/bundle.raw"
@@ -279,12 +315,13 @@ for pair in 'x86_64 amd64' 'aarch64 arm64' 's390x unsupported'; do
     fi
 done
 playbook="$root/example/ansible-docker/install.yaml"
-! grep -Fq docker_bundle "$playbook" || fail '仍允许传入离线路径'
-! grep -Eq 'get_url:|ansible.builtin.(uri|get_url|pip):|https?://' "$playbook"
+installation=("$playbook" "$root/example/ansible-docker/tasks/ubuntu-dependencies.yaml" "$root/example/ansible-docker/tasks/rocky-dependencies.yaml")
+! grep -Fq docker_bundle "${installation[@]}" || fail '仍允许传入离线路径'
+! grep -Eq 'get_url:|ansible.builtin.(uri|get_url|pip):|https?://' "${installation[@]}"
 for required in 'backup: true' 'docker_payload: "{{ docker_stage }}/payload-{{ docker_uploaded.checksum }}"' 'test -r /sys/fs/cgroup/cgroup.controllers' 'export PATH="{{ docker_payload }}/docker:$PATH"' 'rpmkeys --import RPM-GPG-KEY-Rocky-10' 'validate: /usr/bin/env PATH=' '--validate' 'ansible_connection' 'localpkg_gpgcheck=1' '--disablerepo=*' '--noplugins' '/usr/lib/sysimage/rpm/ansible-docker-check.XXXXXX' 'ansible.builtin.meta: flush_handlers' 'file://' 'kernel-version'; do
-    grep -Fq -- "$required" "$playbook" || fail "缺少离线安装约束 $required"
+    grep -Fq -- "$required" "${installation[@]}" || fail "缺少离线安装约束 $required"
 done
-! grep -Eq 'install rpms/\*|map\(attribute=.path.\)' "$playbook" || fail '不能强制安装全量基础库'
+! grep -Eq 'install rpms/\*|map\(attribute=.path.\)' "${installation[@]}" || fail '不能强制安装全量基础库'
 grep -Fq "mode: '0710'" "$playbook" || fail 'Docker 数据目录需保持 dockerd 自身的 0710 权限'
 unit="$root/example/ansible-docker/files/docker.service"
 grep -Fxq 'ExecStart=/usr/local/bin/dockerd' "$unit"

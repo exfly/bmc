@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [[ -f "$root/example/ansible-docker/ci.sh" ]] || fail '缺少 ci.sh'
 mkdir -p "$work/project/example/ansible-docker/files" "$work/bin"
 example="$work/project/example/ansible-docker"
 cp "$root/example/ansible-docker/"{ci.sh,inventory.ini,install.yaml} "$example/"
+cp -R "$root/example/ansible-docker/tasks" "$example/"
 printf identity-fixture > "$work/identity"
 cat > "$example/package.sh" <<'SH'
 #!/usr/bin/env bash
@@ -22,6 +23,15 @@ mkdir -p "$out"
 [[ ! -f "$RUNTIME_FIXTURE" ]] || cp "$RUNTIME_FIXTURE" "$out/ansible-runtime-$EXPECTED_ARCH.tar"
 [[ ! -f "$BMC_FIXTURE" ]] || cp -p "$BMC_FIXTURE" "$out/bmc-$EXPECTED_ARCH"
 cp "$BUNDLE_FIXTURE" "$out/docker-offline-29.9.3-$EXPECTED_ARCH.tar.gz"
+rocky="$out/rocky-deps-10-$EXPECTED_ARCH.tar.gz"
+rm -rf "$rocky"
+case "${ROCKY_BUNDLE_KIND:-valid}" in
+    valid) cp "$BUNDLE_FIXTURE" "$rocky" ;;
+    missing) ;;
+    corrupt) printf broken > "$rocky" ;;
+    symlink) ln -s "$BUNDLE_FIXTURE" "$rocky" ;;
+    directory) mkdir "$rocky" ;;
+esac
 SH
 cat > "$work/bin/uname" <<'SH'
 #!/bin/sh
@@ -152,6 +162,14 @@ for HOST_ARCH in arm64 x86_64; do
     runtime_fixture
     printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000%b\000' "$machine" > "$bmc"
     chmod +x "$bmc"
+    for task in ubuntu-dependencies.yaml rocky-dependencies.yaml; do
+        mv "$example/tasks/$task" "$work/$task"
+        reject 1
+        grep -Fq "缺少文件：tasks/$task" "$work/output" || { cat "$work/output"; fail "没有报告缺失的 tasks/$task"; }
+        ! grep -q '^package$' "$RECORD" || fail "缺少 tasks/$task 仍然打包"
+        ! grep -q ' mktemp -d ' "$RECORD" || fail "缺少 tasks/$task 仍然准备凭据"
+        mv "$work/$task" "$example/tasks/$task"
+    done
     PACKAGE_EMPTY=1 reject 1
     grep -q '^package$' "$RECORD" || fail '没有先准备产物'
     ! grep -Eq '^(stop|start)' "$RECORD" || fail '准备后缺材料仍然重启'
@@ -182,6 +200,12 @@ for HOST_ARCH in arm64 x86_64; do
         expected+=$'\n'"credentials $vm"$'\n'"install $vm"$'\n'"verify $vm"$'\n'"install $vm"$'\n'"verify $vm"$'\n'"cleanup $vm"
     done
     [[ "$sequence" == "$expected" ]] || fail '预检、打包、凭据、安装、验收和清理顺序错误'
+    for kind in missing corrupt symlink directory; do
+        ROCKY_BUNDLE_KIND="$kind" reject 1
+        grep -Fq Rocky "$work/output" || fail "未报告 Rocky 包错误 $kind"
+        ! grep -q " mktemp -d " "$RECORD" || fail "Rocky 包 $kind 仍然准备凭据"
+        ! grep -q " ansible-playbook " "$RECORD" || fail "Rocky 包 $kind 仍然安装"
+    done
     SECOND_CHANGED=1 reject 1
     PID_CHANGED=1 reject 1
     BOOT_CHANGED=1 reject 1
