@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd -P)
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -14,6 +14,7 @@ cat > "$example/package.sh" <<'SH'
 set -euo pipefail
 [[ $# == 0 ]] || exit 99
 printf 'package\n' >> "$RECORD"
+[[ "${ROCKY_KERNEL_VERSION:-}" == "$VM_KERNEL" ]] || { echo '未传入 Rocky 目标内核' >&2; exit 86; }
 [[ "${PACKAGE_STATUS:-0}" == 0 ]] || exit "$PACKAGE_STATUS"
 [[ "${PACKAGE_EMPTY:-0}" == 0 ]] || exit 0
 out="$(dirname "$0")/artifacts/$EXPECTED_ARCH"
@@ -30,7 +31,8 @@ cat > "$work/bin/limactl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$RECORD"
-[[ "$2" == lima-rocky-10 ]] || exit 98
+[[ "$2" == lima-rocky-10 || "$2" == lima-ubuntu-26.04 ]] || exit 98
+vm=$2
 case "$1" in
     list)
         [[ "${MISSING_VM:-0}" == 0 ]] || exit 1
@@ -44,9 +46,19 @@ case "$1" in
     shell)
         shift 2
         case "$*" in
+            'uname -r')
+                [[ "$vm" == lima-rocky-10 ]] || exit 85
+                [[ "${KERNEL_STATUS:-0}" == 0 ]] || exit "$KERNEL_STATUS"
+                printf '%s\n' "$VM_KERNEL" ;;
             'test -d /mnt/bmc/example/ansible-docker') exit "${SHARE_STATUS:-0}" ;;
             'test -x /mnt/bmc/example/ansible-docker/artifacts/'*'/bmc-'*) exit "${BMC_SHARE_STATUS:-0}" ;;
             'test -f /mnt/bmc/example/ansible-docker/artifacts/'*'/ansible-runtime-'*) exit "${RUNTIME_SHARE_STATUS:-0}" ;;
+            'cat /proc/sys/kernel/random/boot_id')
+                count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
+                if [[ "$count" == 2 && "${BOOT_CHANGED:-0}" == 1 ]]; then printf 'other-boot\n'; else printf 'same-boot\n'; fi ;;
+            'sudo systemctl show docker.service -p MainPID --value')
+                count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
+                if [[ "$count" == 2 && "${PID_CHANGED:-0}" == 1 ]]; then printf '456\n'; else printf '123\n'; fi ;;
             'id -un') printf '%s\n' "${VM_USER:-fixture}" ;;
             'mktemp -d /tmp/ansible-docker-ssh.XXXXXX')
                 directory=$(mktemp -d /tmp/ansible-docker-ssh.XXXXXX)
@@ -69,6 +81,12 @@ case "$1" in
                 [[ "$(ls -ld "$credentials")" == drwx------* ]] || exit 88
                 [[ "$(ls -l "$credentials/identity")" == -rw-------* ]] || exit 87
                 if [[ -n "${RUN_SIGNAL:-}" ]]; then kill -s "$RUN_SIGNAL" "$PPID"; fi
+                count=$(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD" || true)
+                if [[ "$count" == 2 ]]; then
+                    printf 'localhost : ok=20 changed=%s unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n' "${SECOND_CHANGED:-0}"
+                else
+                    printf 'localhost : ok=20 changed=7 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n'
+                fi
                 exit "${RUN_STATUS:-0}" ;;
             'sudo bash -c '*) exit "${VERIFY_STATUS:-0}" ;;
             *) printf '未处理 mock 命令 %s\n' "$*" >&2; exit 90 ;;
@@ -119,6 +137,13 @@ runtime_fixture() {
 }
 for HOST_ARCH in arm64 x86_64; do
     case "$HOST_ARCH" in arm64) EXPECTED_ARCH=arm64; VM_ARCH=aarch64; machine='\267';; *) EXPECTED_ARCH=amd64; VM_ARCH=x86_64; machine='\076';; esac
+    export VM_KERNEL="6.12.0-264.16.1.el10_3.$VM_ARCH"
+    KERNEL_STATUS=42 reject 1
+    ! grep -q '^package$' "$RECORD" || fail '读取内核失败仍然打包'
+    for invalid in '' 'latest' "6.12.0-264.16.1.el10_3.other" $'6.12.0-264.16.1.el10_3.aarch64\nextra'; do
+        VM_KERNEL="$invalid" reject 1
+        ! grep -q '^package$' "$RECORD" || fail '非法内核仍然打包'
+    done
     runtime="$work/runtime.tar"
     bmc="$work/bmc"
     export RUNTIME_FIXTURE="$runtime" BMC_FIXTURE="$bmc" BUNDLE_FIXTURE="$work/bundle.tar.gz"
@@ -135,35 +160,49 @@ for HOST_ARCH in arm64 x86_64; do
     run_ci > "$work/output" 2>&1 || { cat "$work/output"; fail '正常 CI 失败'; }
     [[ "$(cksum < "$runtime")" == "$before" ]] || fail 'runtime 预检修改了归档'
     cleaned
-    for shared in 'test -d /mnt/bmc/example/ansible-docker' "test -x /mnt/bmc/example/ansible-docker/artifacts/$EXPECTED_ARCH/bmc-$EXPECTED_ARCH" "test -f /mnt/bmc/example/ansible-docker/artifacts/$EXPECTED_ARCH/ansible-runtime-$EXPECTED_ARCH.tar"; do
-        checks=$(grep -F "shell lima-rocky-10 $shared" "$RECORD" | wc -l | tr -d ' ')
-        if [[ "$shared" == 'test -d '* ]]; then
-            [[ "$checks" == 3 ]] || fail '目录须在准备前、停机前和启动后检查'
-        else
-            [[ "$checks" == 2 ]] || fail '共享文件须在停机前和启动后都检查'
-        fi
-        sequence=$(grep -E "^(stop |start |shell lima-rocky-10 $shared$)" "$RECORD")
-        expected="shell lima-rocky-10 $shared"$'\nstop lima-rocky-10\nstart lima-rocky-10\n'"shell lima-rocky-10 $shared"
-        if [[ "$shared" == 'test -d '* ]]; then expected="shell lima-rocky-10 $shared"$'\n'"$expected"; fi
-        [[ "$sequence" == "$expected" ]] || fail '共享检查重启顺序错误'
+    [[ $(grep -c '^package$' "$RECORD") == 1 ]] || fail '材料没有只准备一次'
+    ! grep -Eq '^(stop|start) ' "$RECORD" || fail 'CI 不得停止或启动 VM'
+    for vm in lima-rocky-10 lima-ubuntu-26.04; do
+        [[ $(grep -c "shell $vm sudo /mnt/bmc/.* ansible-playbook " "$RECORD") == 2 ]] || fail "$vm 没有安装两遍"
+        [[ $(grep -c "shell $vm cat /proc/sys/kernel/random/boot_id" "$RECORD") == 2 ]] || fail "$vm 未比较 boot ID"
+        [[ $(grep -c "shell $vm sudo systemctl show docker.service -p MainPID --value" "$RECORD") == 2 ]] || fail "$vm 未比较 MainPID"
+        [[ $(grep -c "shell $vm rmdir -- /tmp/ansible-docker-ssh" "$RECORD") == 1 ]] || fail "$vm 未独立清理凭据"
     done
-    actual=$(grep -E '^(package|stop |start |shell .*sudo /mnt/bmc/example/ansible-docker/artifacts/)' "$RECORD")
-    [[ "$actual" == "package"$'\nstop lima-rocky-10\nstart lima-rocky-10\n'"shell lima-rocky-10 sudo /mnt/bmc/example/ansible-docker/artifacts/$EXPECTED_ARCH/bmc-$EXPECTED_ARCH "* ]] || fail 'package/stop/start/run 顺序错误'
+    sequence=$(awk '
+        /^list .* --format \{\{\.Arch\}\}$/ { print "preflight " $2 }
+        /^shell .* uname -r$/ { print "kernel" }
+        /^package$/ { print }
+        /^shell .* mktemp -d / { print "credentials " $2 }
+        /^shell .* ansible-playbook / { print "install " $2 }
+        /^shell .* sudo bash -c / { print "verify " $2 }
+        /^shell .* rmdir -- / { print "cleanup " $2 }
+    ' "$RECORD")
+    expected=$'preflight lima-rocky-10\npreflight lima-ubuntu-26.04\nkernel\npackage'
+    for vm in lima-rocky-10 lima-ubuntu-26.04; do
+        expected+=$'\n'"credentials $vm"$'\n'"install $vm"$'\n'"verify $vm"$'\n'"install $vm"$'\n'"verify $vm"$'\n'"cleanup $vm"
+    done
+    [[ "$sequence" == "$expected" ]] || fail '预检、打包、凭据、安装、验收和清理顺序错误'
+    SECOND_CHANGED=1 reject 1
+    PID_CHANGED=1 reject 1
+    BOOT_CHANGED=1 reject 1
     PACKAGE_STATUS=31 reject 31
     ! grep -Eq '^(stop|start) ' "$RECORD" || fail '打包失败仍然重启'
+    ! grep -q ' mktemp -d ' "$RECORD" || fail '打包失败仍然准备凭据'
     printf broken > "$BUNDLE_FIXTURE"
     reject 1
     ! grep -Eq '^(stop|start)' "$RECORD" || fail '生成离线包损坏仍然重启'
+    ! grep -q ' mktemp -d ' "$RECORD" || fail '产物检查失败仍然准备凭据'
     tar -czf "$BUNDLE_FIXTURE" -C "$example/files" .
-    STOP_STATUS=32 reject 32
-    ! grep -q '^start ' "$RECORD" || fail '停止失败仍然启动'
-    START_STATUS=33 reject 33
-    [[ "$(grep -c '^shell ' "$RECORD")" == 4 ]] || fail '启动失败后仍然进入 VM'
     RUN_STATUS=34 reject 34
     ! grep -q 'shell lima-rocky-10 sudo bash' "$RECORD" || fail '运行失败仍然检查服务'
+    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 1 ]] || fail '安装失败仍然继续安装'
+    ! grep -q '^shell lima-ubuntu-26.04 mktemp ' "$RECORD" || fail '首台 VM 失败仍然运行第二台'
     VERIFY_STATUS=35 reject 35
+    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 1 ]] || fail '验收失败仍然继续安装'
     UPLOAD_STATUS=37 reject 37
+    ! grep -q ' ansible-playbook ' "$RECORD" || fail '上传凭据失败仍然安装'
     HOSTKEY_STATUS=38 reject 38
+    ! grep -q ' ansible-playbook ' "$RECORD" || fail '准备主机公钥失败仍然安装'
     RUN_SIGNAL=TERM reject 143
     CLEANUP_STATUS=39 reject 1
     grep -q '临时凭据清理失败' "$work/output" || fail '没有报告清理失败'
