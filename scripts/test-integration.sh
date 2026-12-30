@@ -197,7 +197,7 @@ printf '%s\n' '[integration] 在 Linux root 环境编译并运行集成测试'
 [[ "$os" != Linux ]] || linux_test=1
 run "${executor[@]}" <<'BASH'
 set -euo pipefail
-for tool in id go cp mkdir rm; do
+for tool in id go tar mkdir rm; do
     command -v "$tool" >/dev/null 2>&1 || { printf '[integration] 缺少依赖：%s\n' "$tool" >&2; exit 1; }
 done
 [[ "$(id -u)" == 0 ]] || { printf '[integration] 集成测试必须以 root 运行\n' >&2; exit 1; }
@@ -213,7 +213,8 @@ fi
 export IMAGE_TAR=$2 BMC_BIN=$3 BMC_DISTRO_IMAGES=$6
 GITHUB_RELEASE_PROXY_PREFIX=$5
 mkdir -p "$4/source"
-cp -R "$1/." "$4/source/"
+tar -C "$1" --exclude='./.git' --exclude='./tmp' \
+    --exclude='./example/ansible-docker/artifacts' -cf - . | tar -C "$4/source" -xf -
 cd "$4/source"
 if [[ -z "$BMC_BIN" ]]; then
     for tool in curl sha256sum; do

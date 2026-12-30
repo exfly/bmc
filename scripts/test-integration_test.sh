@@ -20,6 +20,7 @@ printf 'go 1.25.0\n' > "$repo/go.mod"
 chmod +x "$repo/user bmc"
 export TEST_RECORD="$work/record" TEST_REPO="$repo" TMPDIR="$work/temp"
 export TEST_SHA256SUM=$(command -v sha256sum)
+export TEST_TAR=$(command -v tar)
 export BMC_RUNC_CACHE_DIR="$work/runc-cache"
 export BMC_IMAGE_CACHE_DIR="$work/image-cache"
 export PATH="$work/tools:$PATH"
@@ -78,6 +79,16 @@ printf '%s\n' "${GOSUMDB-<unset>}" "${GOPROXY-<unset>}" "${GOPATH-<unset>}" \
     "${GOMODCACHE-<unset>}" "${GOCACHE-<unset>}" > "$TEST_RECORD/go-env"
 [[ "$PWD" != "$TEST_REPO" && "$(< go.mod)" == 'go 1.25.0' ]]
 printf '%s\n' "$PWD" > "$TEST_RECORD/source-copy"
+if [[ -n "${TEST_SOURCE_FILTER:-}" ]]; then
+    for path in .git tmp example/ansible-docker/artifacts; do
+        [[ ! -e "$path" ]] || { printf '副本不应包含：%s\n' "$path" >&2; exit 97; }
+        [[ -f "$TEST_REPO/$path/sentinel" ]]
+    done
+    for path in main.go go.sum integration/testdata/fixture scripts/fixture bin/runc example/keep; do
+        cmp "$TEST_REPO/$path" "$path"
+    done
+    if [[ "$1" == test ]]; then printf 'changed copy\n' > integration/testdata/fixture; fi
+fi
 if [[ "$1" == build ]]; then
     [[ "$(< bin/runc)" == 'downloaded runtime' || ( -n "${TEST_EXISTING_RUNC:-}" && "$(< bin/runc)" == 'user runtime' ) ]]
     printf '#!/bin/sh\nexit 0\n' > "$3"
@@ -117,6 +128,15 @@ set -eu
 [[ "$1" == -c && "$2" == - ]]
 cat >> "$TEST_RECORD/checksum"
 exit "${TEST_CHECKSUM_STATUS:-0}"
+STUB
+cat > "$work/tools/tar" <<'STUB'
+#!/bin/bash
+set -eu
+if [[ " $* " == *" ${TEST_TAR_FAIL_MODE:-<unset>} "* ]]; then
+    if [[ "$TEST_TAR_FAIL_MODE" == -cf ]]; then "$TEST_TAR" "$@"; fi
+    exit 39
+fi
+exec "$TEST_TAR" "$@"
 STUB
 cat > "$work/tools/apt-get" <<'STUB'
 #!/bin/bash
@@ -214,6 +234,26 @@ run() {
     [[ "$(/bin/ls -A "$repo")" == $'bin\ngo.mod\nscripts\ntools\nuser bmc\nuser image.tar' ]]
 }
 
+# 临时副本排除非构建目录，但保留真实输入，修改副本不能影响宿主。
+mkdir -p "$repo/.git" "$repo/tmp" "$repo/example/ansible-docker/artifacts" \
+    "$repo/integration/testdata"
+for path in .git tmp example/ansible-docker/artifacts; do
+    printf 'excluded\n' > "$repo/$path/sentinel"
+done
+for path in main.go go.sum integration/testdata/fixture scripts/fixture bin/runc example/keep; do
+    printf 'source fixture\n' > "$repo/$path"
+done
+printf 'user runtime\n' > "$repo/bin/runc"
+for platform in Linux Darwin; do
+    status=0
+    (cd "$repo" && TEST_SOURCE_FILTER=1 TEST_EXISTING_RUNC=1 TEST_OS=$platform BMC_BIN= /bin/bash scripts/test-integration.sh) > "$work/output" 2>&1 || status=$?
+    [[ "$status" == 0 ]] || { /bin/cat "$work/output"; exit 1; }
+    [[ "$(< "$repo/integration/testdata/fixture")" == 'source fixture' ]]
+    [[ -z "$(/bin/ls -A "$work/temp")" && ! -e "$TEST_RECORD/container" ]]
+done
+rm -rf "$repo/.git" "$repo/tmp" "$repo/example" "$repo/integration"
+rm "$repo/main.go" "$repo/go.sum" "$repo/scripts/fixture" "$repo/bin/runc"
+
 # 非 CI 保留原默认值，CI 不覆盖调用方设置，也不新增未设置的变量。
 run 0
 printf '%s\n' sum.golang.google.cn https://goproxy.cn,direct \
@@ -254,6 +294,12 @@ cmp "$work/expected" "$TEST_RECORD/env"
 TEST_UID=1000 run 1
 grep -q root "$work/output"
 TEST_GO_STATUS=23 run 23
+# 打包或解包失败都必须停止测试，并清理临时副本。
+for mode in -cf -xf; do
+    rm -f "$TEST_RECORD/go-test"
+    TEST_TAR_FAIL_MODE=$mode run 39
+    [[ ! -e "$TEST_RECORD/go-test" ]]
+done
 TEST_SIGNAL=test run 143
 [[ -e "$TEST_RECORD/survived-signal" && -e "$TEST_RECORD/test-cleanup" ]]
 grep -q '正在等待测试正常结束' "$work/output"
@@ -299,7 +345,7 @@ grep -q go "$work/output"
 # Linux 和 Darwin 构建都不依赖 jq，也不安装额外软件包。
 without_jq="$work/without-jq"
 mkdir "$without_jq"
-for tool in dirname uname id mktemp rm bash go cp mkdir curl sha256sum awk cat chmod ln stat apt-get docker; do
+for tool in dirname uname id mktemp rm bash go cp tar mkdir curl sha256sum awk cat chmod ln stat apt-get docker; do
     ln -s "$(command -v "$tool")" "$without_jq/$tool"
 done
 for platform in Linux Darwin; do
