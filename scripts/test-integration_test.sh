@@ -99,6 +99,8 @@ set -eu
 url=${!#}
 if [[ "$url" == https://api.github.com/* || "$url" == "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/"* ]]; then
     printf '%s\n' "$url" > "$TEST_RECORD/api-url"
+    while [[ "$1" != --output ]]; do shift; done
+    exec > "$2"
     printf '{"tag_name":"v1.6.1","assets":[{"name":"runc.amd64","digest":"sha256:6365b6142b042ad76e8bee7e9d2e55713f6ff67e7a764590257fc70b1a63fac8"},{"name":"runc.arm64","digest":"sha256:ee5749fa3e7478e8579c4c74db8d83f1a3636ce89f9527a83b573b468ab6eca5"}]}'
     exit
 fi

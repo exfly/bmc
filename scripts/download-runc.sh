@@ -39,15 +39,33 @@ for file in "$digest_file" "$binary_file"; do
     fi
 done
 temporary=$(mktemp "$cache/.tmp.XXXXXX")
-trap 'rm -f -- "$temporary"' EXIT
+curl_error=
+trap 'rm -f -- "$temporary" "$curl_error"' EXIT
 trap 'exit 1' HUP INT TERM
+curl_error=$(mktemp "$cache/.tmp.XXXXXX")
+download() {
+    local result=0 line variable value userinfo='([[:alpha:]][[:alnum:]+.-]*://)[^[:space:]/]*@'
+    curl --http1.1 --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 \
+        --connect-timeout 10 --max-time 120 -fsSL "$@" 2> "$curl_error" || result=$?
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        for variable in GITHUB_RELEASE_PROXY_PREFIX GITHUB_TOKEN HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy FTP_PROXY ftp_proxy; do
+            value=${!variable-}
+            if [[ -n "$value" ]]; then line=${line//"$value"/[REDACTED]}; fi
+        done
+        while [[ "$line" =~ $userinfo ]]; do
+            line=${line//"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}[REDACTED]"}
+        done
+        printf '%s\n' "$line" >&2
+    done < "$curl_error"
+    return "$result"
+}
 if [[ -e "$digest_file" ]]; then
     checksum=$(< "$digest_file")
     [[ "$checksum" =~ ^[0-9a-f]{64}$ ]] || fail 'runc 缓存摘要非法'
 else
     # 官方 API 摘要与二进制使用同一代理前缀，配置代理即信任其提供的内容。
-    metadata=$(curl -fsSL "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/repos/opencontainers/runc/releases/tags/$version" 2>/dev/null) || fail '官方 release 摘要下载失败'
-    checksum=$(printf '%s' "$metadata" | go run ./scripts/runc-metadata "$version" "runc.$arch" 2>/dev/null) || fail '官方 release 版本或摘要非法'
+    download --output "$temporary" "${GITHUB_RELEASE_PROXY_PREFIX-}https://api.github.com/repos/opencontainers/runc/releases/tags/$version" || fail '官方 release 摘要下载失败'
+    checksum=$(go run ./scripts/runc-metadata "$version" "runc.$arch" < "$temporary" 2>/dev/null) || fail '官方 release 版本或摘要非法'
     checksum=${checksum#sha256:}
     [[ "$checksum" =~ ^[0-9a-f]{64}$ ]] || fail '官方 release 摘要格式非法'
     printf '%s\n' "$checksum" > "$temporary"
@@ -69,8 +87,8 @@ if [[ ! -e "$binary_file" ]]; then
     rm -f -- "$temporary"
     temporary=$(mktemp "$cache/.tmp.XXXXXX")
     printf '[runc] 准备 %s（%s）\n' "$version" "$arch"
-    curl --http1.1 --retry 5 --retry-all-errors --retry-delay 2 -fsSL --output "$temporary" \
-        "${GITHUB_RELEASE_PROXY_PREFIX-}https://github.com/opencontainers/runc/releases/download/$version/runc.$arch" 2>/dev/null || fail 'runc 下载失败'
+    download --output "$temporary" \
+        "${GITHUB_RELEASE_PROXY_PREFIX-}https://github.com/opencontainers/runc/releases/download/$version/runc.$arch" || fail 'runc 下载失败'
     printf '%s  %s\n' "$checksum" "$temporary" | sha256sum -c - >/dev/null 2>&1 || fail 'runc 校验失败'
     chmod 700 "$temporary"
     if ! ln "$temporary" "$binary_file" 2>/dev/null; then

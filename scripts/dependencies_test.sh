@@ -101,6 +101,8 @@ printf 'curl\n' >> "$RECORD"
 url=${!#}
 if [[ "$url" == *https://api.github.com/* ]]; then
     [[ "${API_FAIL:-0}" == 0 ]] || exit 22
+    while [[ "$1" != --output ]]; do shift; done
+    exec > "$2"
     printf '{"tag_name":"%s","assets":[{"name":"runc.amd64","digest":"%s"},{"name":"runc.arm64","digest":"%s"}]}' "${API_TAG:-v1.6.1}" "${DIGEST:-sha256:$HASH}" "${DIGEST:-sha256:$HASH}"
 else
     [[ "${DOWNLOAD_FAIL:-0}" == 0 ]] || exit 23
