@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+bash "$root/example/ansible-docker/tests/ansible-docker-version_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-mirrors_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-sources_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-rpm_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-kernel_test.sh"
+bash "$root/example/ansible-docker/tests/ansible-docker-nftables_test.sh"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -84,6 +86,21 @@ if [[ ( "$2" == */previous/${PUBLISH_PRODUCT:-rocky-deps} && "${SIGNAL_AT:-}" ==
     kill -s "$PUBLISH_SIGNAL" "$PPID"
 fi
 SH
+cat > "$work/bin/tar" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+/usr/bin/tar "$@"
+if [[ "$1" == -czf && "$2" == */ready/${TAMPER_ARCHIVE:-none} ]]; then
+    directory=$(mktemp -d)
+    /usr/bin/tar -xzf "$2" -C "$directory"
+    printf corrupt >> "$directory/$TAMPER_MEMBER"
+    if [[ "${REHASH:-0}" == 1 ]]; then
+        (cd "$directory"; shasum -a 256 "$TAMPER_MEMBER" > SHA256SUMS)
+    fi
+    /usr/bin/tar -czf "$2" -C "$directory" .
+    rm -rf "$directory"
+fi
+SH
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" FIXTURE="$work/docker.tgz" RECORD="$work/commands"
 export ELF="$work/elf" CONTAINER_SCRIPT="$work/container.sh" SAVE_FIXTURE="$work/save"
@@ -92,8 +109,8 @@ key_hash=$(printf key | shasum -a 256); key_hash=${key_hash%% *}
 prepare() {
     tar -czf "$FIXTURE" -C "$work/fixture" docker
     hash=$(shasum -a 256 "$FIXTURE"); hash=${hash%% *}
-    script=${original//1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2/$hash}
-    script=${script//3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973/$hash}
+    script=${original//99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f/$hash}
+    script=${script//6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9/$hash}
     script=${script//7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831/$key_hash}
     printf '%s\n' "$script" > "$example/package.sh"
 }
@@ -113,7 +130,7 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     prepare
     artifacts="$example/artifacts/$ARCH"
     rm -rf "$artifacts"
-    output="$artifacts/docker-offline-29.9.3-$ARCH.tar.gz"
+    output="$artifacts/docker-offline-29.10.2-$ARCH.tar.gz"
     : > "$RECORD"
     ROCKY_KERNEL_VERSION="6.12.0-264.16.1.el10_3.$RPM_ARCH" run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '空 artifacts 应当完成全部准备，且不连接 Lima'; }
     for invalid in latest '6.12.0-264.16.1.el10_3.other' '../bad'; do
@@ -126,7 +143,7 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     for file in "bmc-$ARCH" "ansible-runtime-$ARCH.tar" "rocky-deps/RPM-GPG-KEY-Rocky-10" "rocky-deps/kernel-version"; do
         [[ -f "$artifacts/$file" ]] || fail "缺少 $file"
     done
-    grep -Fxq "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable/$RPM_ARCH/docker-29.9.3.tgz" "$RECORD"
+    grep -Fxq "https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable/$RPM_ARCH/docker-29.10.2.tgz" "$RECORD"
     grep -Fq "build-$ARCH.output=type=local,dest=" "$RECORD" || fail '没有指定独立 Bake staging'
     for required in 'https://mirrors.aliyun.com/rockylinux' 'gpgcheck=1' 'dnf download' '--resolve' '--alldeps' 'install_weak_deps=False' 'rpmkeys --checksig' 'digests signatures OK' 'kernel-modules-extra' 'createrepo_c'; do
         grep -Fq -- "$required" "$CONTAINER_SCRIPT" || fail "缺少 RPM 准备约束 $required"
@@ -136,7 +153,7 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     mkdir "$work/$HOST_ARCH"
     tar -xzf "$output" -C "$work/$HOST_ARCH"
     tar -tvzf "$output" | grep -Eq '^drwx------ .* \./$' || fail '归档根目录必须为 0700'
-    for member in docker-29.9.3.tgz docker.service daemon.json SHA256SUMS; do
+    for member in docker-29.10.2.tgz docker.service daemon.json SHA256SUMS; do
         [[ -f "$work/$HOST_ARCH/$member" ]] || fail "Docker 归档缺少 $member"
         [[ "$member" == SHA256SUMS ]] || grep -Fq "  $member" "$work/$HOST_ARCH/SHA256SUMS" || fail "摘要缺少 $member"
     done
@@ -152,20 +169,34 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
         [[ -f "$work/$HOST_ARCH-rocky/$member" ]] || fail "Rocky 归档缺少 $member"
         grep -Fq "  $member" "$work/$HOST_ARCH-rocky/SHA256SUMS" || fail "Rocky 摘要缺少 $member"
     done
-    [[ ! -e "$work/$HOST_ARCH-rocky/docker-29.9.3.tgz" ]] || fail 'Rocky 归档混入 Docker'
+    [[ ! -e "$work/$HOST_ARCH-rocky/docker-29.10.2.tgz" ]] || fail 'Rocky 归档混入 Docker'
     (cd "$work/$HOST_ARCH-rocky"; shasum -a 256 -c SHA256SUMS) > /dev/null
     cmp "$artifacts/rocky-deps/SHA256SUMS" "$work/$HOST_ARCH-rocky/SHA256SUMS"
     [[ $(find "$artifacts" -maxdepth 1 -name 'docker-offline-*.tar.gz' | wc -l | tr -d ' ') == 1 ]] || fail '每架构应只生成一个 Docker 离线归档'
     [[ ! -e "$work/$HOST_ARCH/metadata" && ! -e "$artifacts/rocky-deps/metadata" ]] || fail '仍生成 metadata'
     ! grep -Fq metadata "$work/$HOST_ARCH/SHA256SUMS" || fail '摘要仍包含 metadata'
     [[ $(grep -c '^https://' "$RECORD") == 1 ]] || fail 'Docker 原始包重复下载'
-    ubuntu="$artifacts/docker-offline-29.9.3-ubuntu-26.04-$ARCH.tar.gz"
+    ubuntu="$artifacts/docker-offline-29.10.2-ubuntu-26.04-$ARCH.tar.gz"
     printf historical > "$ubuntu"
     run_package > "$work/output" 2>&1 || { cat "$work/output"; fail '有历史 Ubuntu 包时打包失败'; }
     [[ $(< "$ubuntu") == historical ]] || fail '修改了历史 Ubuntu 归档'
     rm "$ubuntu"
     ! grep -Fq policycoreutils-python-utils "$CONTAINER_SCRIPT" || fail '仍下载纯标签依赖'
     before=$(find "$artifacts" -type f -exec cksum {} \; | sort)
+    for TAMPER_ARCHIVE in "docker-offline-29.10.2-$ARCH.tar.gz" "rocky-deps-10-$ARCH.tar.gz"; do
+        export TAMPER_ARCHIVE
+        case "$TAMPER_ARCHIVE" in
+            docker-*) members='docker.service daemon.json docker-29.10.2.tgz' ;;
+            rocky-*) members="RPM-GPG-KEY-Rocky-10 kernel-version packages.txt repodata/repomd.xml rpms/nftables-fixture.$RPM_ARCH.rpm" ;;
+        esac
+        for TAMPER_MEMBER in $members; do
+            TAMPER_MEMBER="$TAMPER_MEMBER" reject '校验失败'
+            [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail '最终归档校验失败破坏旧材料'
+        done
+        case "$TAMPER_ARCHIVE" in docker-*) TAMPER_MEMBER=docker-29.10.2.tgz ;; rocky-*) TAMPER_MEMBER=RPM-GPG-KEY-Rocky-10 ;; esac
+        REHASH=1 TAMPER_MEMBER="$TAMPER_MEMBER" reject '校验失败'
+    done
+    unset TAMPER_ARCHIVE
     for setting in BUILD_FAIL RPM_FAIL RUNTIME_BUILD_FAIL SAVE_FAIL DOWNLOAD_FAIL PUBLISH_FAIL; do
         export "$setting=1"
         reject '失败'
@@ -205,7 +236,7 @@ for HOST_ARCH in aarch64 arm64 x86_64 amd64; do
     [[ "$(find "$artifacts" -type f -exec cksum {} \; | sort)" == "$before" ]] || fail '校验失败破坏旧材料'
     prepare
     run_package > /dev/null
-    for name in "docker-offline-29.9.3-$ARCH.tar.gz" "rocky-deps-10-$ARCH.tar.gz" "bmc-$ARCH" "ansible-runtime-$ARCH.tar" rocky-deps; do
+    for name in "docker-offline-29.10.2-$ARCH.tar.gz" "rocky-deps-10-$ARCH.tar.gz" "bmc-$ARCH" "ansible-runtime-$ARCH.tar" rocky-deps; do
         mv "$artifacts/$name" "$work/previous"
         printf untouched > "$work/sentinel"
         ln -s "$work/sentinel" "$artifacts/$name"
@@ -264,7 +295,6 @@ cat > "$work/facts.yaml" <<'YAML'
         that:
           - docker_arch == expected_arch
           - docker_platforms[target_arch].machine == expected_machine
-          - docker_platforms[target_arch].checksum == expected_checksum
     - ansible.builtin.copy:
         content: "{{ ((lookup('file', source_playbook | dirname ~ '/tasks/rocky-dependencies.yaml') | from_yaml) | selectattr('name', 'equalto', '上传 Rocky 独立离线归档') | first)['ansible.builtin.copy'].src }}"
         dest: "{{ fixture }}/rocky.raw"
@@ -294,18 +324,18 @@ cat > "$work/facts.yaml" <<'YAML'
         ansible_connection: local
     - ansible.builtin.assert:
         that:
-          - lookup('file', fixture ~ '/bundle.path') == playbook_dir ~ '/artifacts/' ~ expected_arch ~ '/docker-offline-29.9.3-' ~ expected_arch ~ '.tar.gz'
+          - lookup('file', fixture ~ '/bundle.path') == playbook_dir ~ '/artifacts/' ~ expected_arch ~ '/docker-offline-29.10.2-' ~ expected_arch ~ '.tar.gz'
 YAML
 for pair in 'x86_64 amd64' 'aarch64 arm64' 's390x unsupported'; do
     read -r target_arch expected_arch <<< "$pair"
     case "$target_arch" in
-        x86_64) expected_machine=3e00; expected_checksum=3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973 ;;
-        *) expected_machine=b700; expected_checksum=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2 ;;
+        x86_64) expected_machine=3e00 ;;
+        *) expected_machine=b700 ;;
     esac
     if ANSIBLE_LOCAL_TEMP="$work/ansible-local" ansible-playbook -i localhost, "$work/facts.yaml" \
         -e "source_playbook=$root/example/ansible-docker/install.yaml" -e "fixture=$work" \
         -e "target_arch=$target_arch" -e "expected_arch=$expected_arch" \
-        -e "expected_machine=$expected_machine" -e "expected_checksum=$expected_checksum" \
+        -e "expected_machine=$expected_machine" \
         -e 'ansible_python_interpreter={{ ansible_playbook_python }}' > "$work/facts.log" 2>&1; then
         [[ "$expected_arch" != unsupported ]] || fail '接受了不支持的目标架构'
     else
@@ -330,6 +360,7 @@ for setting in 'Delegate=yes' 'KillMode=process' 'Restart=always' 'Environment=P
 cat > "$work/daemon.json" <<'JSON'
 {
     "data-root": "/data/docker",
+    "firewall-backend": "nftables",
     "experimental": true,
     "live-restore": true,
     "registry-mirrors": [],

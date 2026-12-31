@@ -78,14 +78,13 @@ cat > "$work/facts.yaml" <<'YAML'
         scripts:
           检查 Ubuntu 已安装的离线依赖: ubuntu
           按实时状态切换 Rocky SELinux: selinux
-          检查公共 Docker 材料摘要: checksums
           检查 Rocky 前置工具和冲突包: rocky-check
-          检查 Rocky 全部材料摘要和公钥: rocky-checksums
+          检查 Rocky 材料完整性: rocky-materials
       when: item.name in scripts
     - ansible.builtin.template:
         src: "{{ fixture }}/{{ item }}.raw"
         dest: "{{ fixture }}/{{ item }}.sh"
-      loop: [ubuntu, selinux, checksums, rocky-check, rocky-checksums]
+      loop: [ubuntu, selinux, rocky-check, rocky-materials]
       vars:
         ansible_connection: local
     - ansible.builtin.assert:
@@ -93,6 +92,10 @@ cat > "$work/facts.yaml" <<'YAML'
           - "(rocky_tasks | selectattr('name', 'equalto', '显示本地依赖事务') | first)['ansible.builtin.debug'].var == 'docker_dependency_check.stdout_lines'"
           - "(rocky_tasks | selectattr('name', 'equalto', '在服务变更前检查本地依赖事务') | first).register == 'docker_dependency_check'"
           - "'docker_dependency_roots' not in source.vars"
+          - "'sha256sum -c' not in (all_tasks | to_json)"
+          - "'SHA256SUMS' not in (all_tasks | to_json)"
+          - "'checksum' not in source.vars.docker_platforms.aarch64"
+          - "'checksum' not in source.vars.docker_platforms.x86_64"
           - "'restorecon' not in ([source, ubuntu_tasks, rocky_tasks] | to_json)"
           - "'semanage' not in ([source, ubuntu_tasks, rocky_tasks] | to_json)"
           - "(rocky_tasks | selectattr('name', 'equalto', '持久关闭 Rocky SELinux') | first)['ansible.builtin.lineinfile'].line == 'SELINUX=disabled'"
@@ -103,7 +106,7 @@ cat > "$work/facts.yaml" <<'YAML'
           - "imports[1].when == \"ansible_facts.distribution == 'Rocky'\""
           - "(ubuntu_tasks + rocky_tasks) | selectattr('when', 'defined') | list | length == 0"
           - "ubuntu_tasks | map(attribute='name') | list == ['检查 Ubuntu 已安装的离线依赖']"
-          - "rocky_tasks | map(attribute='name') | list == ['检查 Rocky 前置工具和冲突包', '上传 Rocky 独立离线归档', '按 Rocky 归档内容隔离材料', '创建本次 Rocky 归档目录', '展开 Rocky 本地材料', '检查 Rocky 全部材料摘要和公钥', '使用独立 RPM 数据库检查随包签名', '导入已校验的 Rocky 10 公钥', '检查离线模块与目标内核匹配', '配置仅本地且检查签名的 DNF', '在服务变更前检查本地依赖事务', '显示本地依赖事务', '离线安装网络工具与硬依赖', '持久关闭 Rocky SELinux', '按实时状态切换 Rocky SELinux', '说明 Rocky SELinux 无重启变更']"
+          - "rocky_tasks | map(attribute='name') | list == ['检查 Rocky 前置工具和冲突包', '上传 Rocky 独立离线归档', '按 Rocky 归档内容隔离材料', '创建本次 Rocky 归档目录', '展开 Rocky 本地材料', '检查 Rocky 材料完整性', '使用独立 RPM 数据库检查随包签名', '导入已校验的 Rocky 10 公钥', '检查离线模块与目标内核匹配', '配置仅本地且检查签名的 DNF', '在服务变更前检查本地依赖事务', '显示本地依赖事务', '离线安装网络工具与硬依赖', '持久关闭 Rocky SELinux', '按实时状态切换 Rocky SELinux', '说明 Rocky SELinux 无重启变更']"
     - ansible.builtin.assert:
         that:
           - "ordered.index('检查已有数据根目录') < ordered.index(imports[0].name)"
@@ -112,8 +115,7 @@ cat > "$work/facts.yaml" <<'YAML'
           - "ordered.index(imports[1].name) == ordered.index(imports[0].name) + 1"
           - "ordered.index('检查材料准备工具和空间') < ordered.index('创建本示例私有材料目录')"
           - "ordered.index('检查已有数据根目录') < ordered.index('检查材料准备工具和空间')"
-          - "ordered.index('上传完整离线归档') < ordered.index('检查公共 Docker 材料摘要')"
-          - "ordered.index('检查公共 Docker 材料摘要') < ordered.index('验证候选二进制架构与 daemon 配置')"
+          - "ordered.index('上传完整离线归档') < ordered.index('验证候选二进制架构与 daemon 配置')"
           - "ordered.index('检查 iptables nft 后端及磁盘条件') < ordered.index('上传完整离线归档')"
           - "ordered.index('验证候选二进制架构与 daemon 配置') < ordered.index('创建默认 socket 系统组')"
           - "ordered.index(imports[1].name) < ordered.index('检查 iptables nft 后端及磁盘条件')"
@@ -172,7 +174,7 @@ cat > "$work/facts.yaml" <<'YAML'
       vars:
         ansible_connection: local
     - ansible.builtin.include_tasks: "{{ fixture }}/flow-case.yaml"
-      loop: "{{ ['检查现有安装安全保护', '检查已有数据根目录', '检查 iptables nft 后端及磁盘条件', '检查公共 Docker 材料摘要', '验证候选二进制架构与 daemon 配置'] + (['检查 Rocky 前置工具和冲突包', '检查 Rocky 全部材料摘要和公钥'] if distribution == 'Rocky' else []) }}"
+      loop: "{{ ['检查现有安装安全保护', '检查已有数据根目录', '检查 iptables nft 后端及磁盘条件', '验证候选二进制架构与 daemon 配置'] + (['检查 Rocky 前置工具和冲突包', '检查 Rocky 材料完整性'] if distribution == 'Rocky' else []) }}"
       loop_control:
         loop_var: fail_at
 YAML
@@ -196,12 +198,12 @@ cat > "$work/flow-case.yaml" <<'YAML'
     that:
       - "'离线安装网络工具与硬依赖' not in dispatched"
       - "'持久关闭 Rocky SELinux' not in dispatched"
-  when: fail_at in ['检查现有安装安全保护', '检查已有数据根目录', '检查 Rocky 前置工具和冲突包', '检查 Rocky 全部材料摘要和公钥']
+  when: fail_at in ['检查现有安装安全保护', '检查已有数据根目录', '检查 Rocky 前置工具和冲突包', '检查 Rocky 材料完整性']
 - ansible.builtin.assert:
     that:
       - "'离线安装网络工具与硬依赖' in dispatched"
       - "'持久关闭 Rocky SELinux' in dispatched"
-  when: distribution == 'Rocky' and fail_at in ['检查 iptables nft 后端及磁盘条件', '检查公共 Docker 材料摘要', '验证候选二进制架构与 daemon 配置']
+  when: distribution == 'Rocky' and fail_at in ['检查 iptables nft 后端及磁盘条件', '验证候选二进制架构与 daemon 配置']
 YAML
 facts() {
     local config='{"data-root":"/data/docker"}'
@@ -211,7 +213,7 @@ facts() {
         -e "distribution=$1" -e "release=$2" -e "bundle_suffix=$3" \
         -e 'ansible_python_interpreter={{ ansible_playbook_python }}' > "$work/facts.log" 2>&1
 }
-facts Ubuntu 26.04 'docker-offline-29.9.3-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Ubuntu facts 或发行版分支不正确'; }
+facts Ubuntu 26.04 'docker-offline-29.10.2-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Ubuntu facts 或发行版分支不正确'; }
 cat > "$work/tools/dpkg-query" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$RECORD"
@@ -255,8 +257,8 @@ for package in docker-ce moby-engine containerd.io; do
     grep -Fq "已有 Docker/containerd 系统包" "$work/ubuntu.log" || fail "缺少冲突错误说明"
     UBUNTU_PACKAGES="config-files $package" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || fail "残留配置不应冲突"
 done
-if BACKEND=legacy bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail '接受 legacy iptables'; fi
-for module in overlay br_netfilter nf_tables; do
+BACKEND=legacy bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || fail '原生 nftables 不应依赖 iptables 后端'
+for module in overlay br_netfilter nf_tables nf_conntrack nf_nat nft_chain_nat nft_masq veth bridge; do
     if MISSING_MODULE="$module" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "接受缺模块 $module"; fi
     grep -Fq "$module" "$work/ubuntu.log" || fail '缺模块没有明确错误'
 done
@@ -273,55 +275,22 @@ for state in Enforcing Permissive Disabled; do
     fi
 done
 if SELINUX_STATE=Enforcing SETENFORCE_STATUS=1 bash "$work/selinux.sh" > "$work/selinux.log" 2>&1; then fail '忽略 setenforce 失败'; fi
-mkdir "$work/payload"
-printf fixture-docker > "$work/payload/docker-29.9.3.tgz"
-printf unit > "$work/payload/docker.service"
-printf '{}' > "$work/payload/daemon.json"
+facts Rocky 10.3 'docker-offline-29.10.2-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Rocky Disabled facts 应通过'; }
 mkdir -p "$work/rocky-payload/rpms" "$work/rocky-payload/repodata"
-printf rpm > "$work/rocky-payload/rpms/iptables-nft-fixture.aarch64.rpm"
-printf key > "$work/rocky-payload/RPM-GPG-KEY-Rocky-10"
 printf kernel > "$work/rocky-payload/kernel-version"
 printf packages > "$work/rocky-payload/packages.txt"
 printf repository > "$work/rocky-payload/repodata/repomd.xml"
-checksum=$(shasum -a 256 "$work/payload/docker-29.9.3.tgz"); checksum=${checksum%% *}
-script=$(< "$work/checksums.sh")
-printf '%s\n' "${script//1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2/$checksum}" > "$work/checksums.sh"
-! grep -Eq '\b(rpm|rpmkeys|dnf|apt|apt-get)\b' "$work/checksums.sh" || fail 'Ubuntu 校验调用了包管理器'
-(cd "$work/payload"; shasum -a 256 docker-29.9.3.tgz docker.service daemon.json > SHA256SUMS; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1 || fail 'Ubuntu 无 Rocky 材料时未通过校验'
-printf corrupt >> "$work/payload/docker.service"
-if (cd "$work/payload"; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1; then fail 'Ubuntu 接受损坏材料'; fi
-(cd "$work/payload"; shasum -a 256 docker-29.9.3.tgz docker.service daemon.json > SHA256SUMS)
-
-printf corrupt >> "$work/payload/docker-29.9.3.tgz"
-(cd "$work/payload"; shasum -a 256 docker-29.9.3.tgz docker.service daemon.json > SHA256SUMS)
-if (cd "$work/payload"; bash "$work/checksums.sh") > "$work/checksums.log" 2>&1; then fail 'Ubuntu 未检查 Docker 固定摘要'; fi
-facts Rocky 10.3 'docker-offline-29.9.3-arm64.tar.gz' || { cat "$work/facts.log"; fail 'Rocky Disabled facts 应通过'; }
-key_hash=$(shasum -a 256 "$work/rocky-payload/RPM-GPG-KEY-Rocky-10"); key_hash=${key_hash%% *}
-script=$(< "$work/rocky-checksums.sh")
-printf '%s\n' "${script//7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831/$key_hash}" > "$work/rocky-checksums.sh"
-for package in nftables kernel-modules-extra; do printf rpm > "$work/rocky-payload/rpms/$package-fixture.aarch64.rpm"; done
-rocky_sums() { (cd "$work/rocky-payload"; shasum -a 256 RPM-GPG-KEY-Rocky-10 kernel-version packages.txt rpms/*.rpm repodata/* > SHA256SUMS); }
-rocky_check() { (cd "$work/rocky-payload"; bash "$work/rocky-checksums.sh") > "$work/rocky-checksums.log" 2>&1; }
-rocky_sums
+for package in iptables-nft nftables kernel-modules-extra; do printf rpm > "$work/rocky-payload/rpms/$package-fixture.aarch64.rpm"; done
+rocky_check() { (cd "$work/rocky-payload"; bash "$work/rocky-materials.sh") > "$work/rocky-materials.log" 2>&1; }
 rocky_check || fail '完整 Rocky 材料应通过'
-for member in RPM-GPG-KEY-Rocky-10 kernel-version packages.txt repodata/repomd.xml rpms/nftables-fixture.aarch64.rpm; do
-    cp "$work/rocky-payload/$member" "$work/saved-material"
-    printf corrupt >> "$work/rocky-payload/$member"
-    if rocky_check; then fail "Rocky 忽略材料损坏 $member"; fi
-    cp "$work/saved-material" "$work/rocky-payload/$member"
-done
 for package in iptables-nft nftables kernel-modules-extra; do
     mv "$work/rocky-payload/rpms/$package-fixture.aarch64.rpm" "$work/saved-rpm"
-    rocky_sums
     if rocky_check; then fail "Rocky 忽略必需 RPM 缺失 $package"; fi
-    grep -Fq "缺少 $package" "$work/rocky-checksums.log" || fail '缺 RPM 错误不明确'
+    grep -Fq "缺少 $package" "$work/rocky-materials.log" || fail '缺 RPM 错误不明确'
     mv "$work/saved-rpm" "$work/rocky-payload/rpms/$package-fixture.aarch64.rpm"
 done
-printf wrong-key > "$work/rocky-payload/RPM-GPG-KEY-Rocky-10"
-rocky_sums
-if rocky_check; then fail 'Rocky 忽略固定公钥摘要'; fi
 for config in '{}' '{"data-root":"/var/lib/docker"}' '{"data-root":"/custom/docker"}'; do
-    if facts Ubuntu 26.04 docker-offline-29.9.3-arm64.tar.gz "$config"; then fail '接受改变已有 data-root'; fi
+    if facts Ubuntu 26.04 docker-offline-29.10.2-arm64.tar.gz "$config"; then fail '接受改变已有 data-root'; fi
     grep -Fq '不迁移已有 Docker 数据根目录' "$work/facts.log" || fail '数据根目录错误说明不正确'
 done
 for pair in 'Ubuntu 26.10' 'Ubuntu 24.04' 'Rocky 9.7' 'Debian 13'; do

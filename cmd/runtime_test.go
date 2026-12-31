@@ -287,8 +287,8 @@ func TestRuntimeTTYRequiresConsole(t *testing.T) {
 }
 
 func TestRuntimeTerminalInputAndResize(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BMC_RESIZE_HELPER") != "1" {
-		t.Parallel()
 		master, slave, err := pty.Open()
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
@@ -316,27 +316,34 @@ func TestRuntimeTerminalInputAndResize(t *testing.T) {
 	}
 	bundle := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "runtime")
-	ready := filepath.Join(t.TempDir(), "ready")
 	writeTestFile(
 		t,
 		bin,
 		[]byte(
-			"#!/bin/sh\n[ \"$3\" = delete ] && exit 0\nprintf '1' > \"$7\"\nprintf ready > \"$BMC_RESIZE_READY\"\nexec /bin/sleep 1\n",
+			"#!/bin/sh\n[ \"$3\" = delete ] && exit 0\nprintf '1' > \"$7\"\ntrap 'printf resized; exit 0' WINCH\nprintf ready\nwhile :; do read -r input; done\n",
 		),
 	)
 	require.NoError(t, os.Chmod(bin, 0700))
-	t.Setenv("BMC_RESIZE_READY", ready)
+	ready, output := io.Pipe()
+	t.Cleanup(func() { _ = ready.Close() })
 	done := make(chan error, 1)
 	go func() {
-		done <- cmd.RunRuntime(context.Background(), bundle, bin, false, true, os.Stdout, os.Stderr, nil)
+		err := cmd.RunRuntime(t.Context(), bundle, bin, false, true, output, os.Stderr, nil)
+		_ = output.CloseWithError(err)
+		done <- err
 	}()
-	require.Eventually(
-		t,
-		func() bool { _, errInner := os.Stat(ready); return errInner == nil },
-		time.Second,
-		10*time.Millisecond,
-	)
+	// 等待 runtime 明确就绪，不把 shell 启动耗时算作终端故障。
+	message := make([]byte, len("ready"))
+	_, err := io.ReadFull(ready, message)
+	require.NoError(t, err, "runtime exited before ready")
+	require.Equal(t, "ready", string(message))
+	timer := time.AfterFunc(time.Second, func() { _ = output.CloseWithError(context.DeadlineExceeded) })
+	defer timer.Stop()
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGWINCH))
+	resized := make([]byte, len("resized"))
+	_, err = io.ReadFull(ready, resized)
+	require.NoError(t, err, "runtime exited before receiving SIGWINCH")
+	require.Equal(t, "resized", string(resized))
 	require.NoError(t, <-done)
 }
 

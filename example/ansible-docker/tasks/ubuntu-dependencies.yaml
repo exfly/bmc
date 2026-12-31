@@ -16,9 +16,8 @@
     for tool in iptables nft ip modprobe; do
       command -v "$tool" || { echo "Ubuntu 缺少命令 $tool" >&2; exit 1; }
     done
-    iptables --version | grep -F nf_tables || { echo 'Ubuntu iptables 必须使用 nf_tables 后端' >&2; exit 1; }
     nft --version
-    for module in overlay br_netfilter nf_tables; do
+    for module in overlay br_netfilter nf_tables nf_conntrack nf_nat nft_chain_nat nft_masq veth bridge; do
       modprobe -n "$module" || { echo "Ubuntu 缺少内核模块 ${module}，停止安装，不升级内核" >&2; exit 1; }
     done
   args:

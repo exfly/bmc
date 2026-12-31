@@ -72,5 +72,5 @@ printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WO
 export DOCKER_STATIC_MIRROR='https://static.example/docker///'
 run
 case "$(uname -m)" in aarch64|arm64) rpm_arch=aarch64 ;; *) rpm_arch=x86_64 ;; esac
-grep -Fxq "https://static.example/docker/$rpm_arch/docker-29.9.3.tgz" "$RECORD" || fail '静态包丢失源、版本或架构'
+grep -Fxq "https://static.example/docker/$rpm_arch/docker-29.10.2.tgz" "$RECORD" || fail '静态包丢失源、版本或架构'
 printf '%s\n' 'ansible-docker 源参数 mock 测试通过'

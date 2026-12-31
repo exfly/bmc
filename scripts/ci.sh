@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
+stack_error() {
+    local status=$1 frame=0
+    printf '[ci] 失败（退出码 %s）\n' "$status" >&2
+    while caller "$frame" >&2; do frame=$((frame + 1)); done
+    exit "$status"
+}
+trap 'stack_error "$?"' ERR
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-[[ $# == 0 ]] || { printf '%s\n' '[ci] 不接受参数' >&2; exit 1; }
-trap 'status=$?; printf "[ci] 失败（退出码 %s，第 %s 行）\n" "$status" "$LINENO" >&2; exit "$status"' ERR
+[[ $# == 0 ]] || { printf '%s\n' '[ci] 不接受参数' >&2; stack_error 1; }
 cd "$root"
 printf '%s\n' '[ci] 校验配置'
 golangci-lint config verify

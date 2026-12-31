@@ -10,11 +10,9 @@
       x86_64:
         arch: amd64
         machine: 3e00
-        checksum: 3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
       aarch64:
         arch: arm64
         machine: b700
-        checksum: 1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2
     docker_platform: "{{ docker_platforms[ansible_facts.architecture] }}"
     docker_binaries:
       - containerd
@@ -146,11 +144,10 @@
         for tool in ip mount modprobe; do
           command -v "$tool" || { echo "缺少工具：$tool" >&2; exit 1; }
         done
-        iptables --version | grep -F nf_tables
         nft --version
-        modprobe overlay
-        modprobe br_netfilter
-        modprobe nf_tables
+        for module in overlay br_netfilter nf_tables nf_conntrack nf_nat nft_chain_nat nft_masq veth bridge; do
+          modprobe "$module" || { echo "缺少 Docker nftables 内核模块 $module" >&2; exit 1; }
+        done
         test "$(df -Pk /data 2>/dev/null | awk 'NR==2 {print $4}')" -ge 1048576 || {
           test ! -e /data && test "$(df -Pk / | awk 'NR==2 {print $4}')" -ge 1048576
         }
@@ -158,9 +155,37 @@
         executable: /bin/bash
       changed_when: false
 
+    - name: 检查已有转发防火墙规则
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for tool in iptables-save ip6tables-save iptables-legacy-save ip6tables-legacy-save; do
+          if command -v "$tool" > /dev/null; then
+            rules=$("$tool") || { echo "无法检查 $tool 转发规则" >&2; exit 1; }
+            if printf '%s\n' "$rules" | grep -E '^-A DOCKER-USER( |$)' | grep -Fvx -- '-A DOCKER-USER -j RETURN' > /dev/null; then
+              echo "$tool 存在 DOCKER-USER 自定义规则，请管理员先迁移到独立 nft forward 链；本示例不会修改策略或清空规则" >&2; exit 1
+            fi
+            if printf '%s\n' "$rules" | grep -E '^:FORWARD DROP |^-A FORWARD( .*)? -j (DROP|REJECT)( |$)' > /dev/null; then
+              echo "$tool 存在 FORWARD DROP/REJECT，请管理员检查转发规则；本示例不会修改策略或清空规则" >&2; exit 1
+            fi
+          fi
+        done
+        rules=$(nft list ruleset) || { echo '无法检查 nftables 规则' >&2; exit 1; }
+        if printf '%s\n' "$rules" | awk '
+          /chain .*\{/ {forward=0}
+          /hook forward/ {forward=1}
+          forward && /policy drop/ {found=1}
+          forward && /^[[:space:]]*(drop|reject)([[:space:];]|$)/ {found=1}
+          END {exit !found}
+        '; then
+          echo 'nftables 存在 forward policy drop 或显式 drop/reject，请管理员检查转发规则；本示例不会修改策略或清空规则' >&2; exit 1
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: false
+
     - name: 上传完整离线归档
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/artifacts/{{ docker_arch }}/docker-offline-29.9.3-{{ docker_arch }}.tar.gz"
+        src: "{{ playbook_dir }}/artifacts/{{ docker_arch }}/docker-offline-29.10.2-{{ docker_arch }}.tar.gz"
         dest: "{{ docker_stage }}/bundle.tar.gz"
         owner: root
         group: root
@@ -187,19 +212,9 @@
         owner: root
         group: root
 
-    - name: 检查公共 Docker 材料摘要
-      ansible.builtin.shell: |
-        set -euo pipefail
-        sha256sum -c SHA256SUMS
-        echo '{{ docker_platform.checksum }}  docker-29.9.3.tgz' | sha256sum -c -
-      args:
-        chdir: "{{ docker_payload }}"
-        executable: /bin/bash
-      changed_when: false
-
     - name: 展开已校验的 Docker 原始静态包
       ansible.builtin.unarchive:
-        src: "{{ docker_payload }}/docker-29.9.3.tgz"
+        src: "{{ docker_payload }}/docker-29.10.2.tgz"
         dest: "{{ docker_payload }}"
         remote_src: true
         owner: root
@@ -214,7 +229,7 @@
           test "$(od -An -tx1 -j18 -N2 "docker/$binary" | tr -d ' \n')" = {{ docker_platform.machine }}
         done
         export PATH="{{ docker_payload }}/docker:$PATH"
-        docker/dockerd --version | grep -F '29.9.3'
+        docker/dockerd --version | grep -F '29.10.2'
         docker/dockerd --validate --config-file daemon.json
       args:
         chdir: "{{ docker_payload }}"
@@ -314,6 +329,31 @@
         executable: /bin/bash
       register: docker_managed
       changed_when: "'updated' in docker_managed.stdout_lines"
+
+    - name: 持久启用 IP forwarding
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-bmc-docker-forwarding.conf
+        content: |
+          net.ipv4.ip_forward = 1
+          net.ipv6.conf.all.forwarding = 1
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: 应用 IP forwarding
+      ansible.builtin.shell: |
+        set -euo pipefail
+        for key in net.ipv4.ip_forward net.ipv6.conf.all.forwarding; do
+          value=$(sysctl -n "$key") || { echo "无法读取 $key" >&2; exit 1; }
+          if test "$value" != 1; then
+            sysctl -w "$key=1" || { echo "无法启用 $key" >&2; exit 1; }
+            echo updated
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: docker_forwarding
+      changed_when: "'updated' in docker_forwarding.stdout_lines"
 
     - name: 应用必要的服务变更
       ansible.builtin.meta: flush_handlers

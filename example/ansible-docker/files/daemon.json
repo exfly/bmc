@@ -1,5 +1,6 @@
 {
     "data-root": "/data/docker",
+    "firewall-backend": "nftables",
     "experimental": true,
     "live-restore": true,
     "registry-mirrors": [],

@@ -5,6 +5,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [[ -f "$root/example/ansible-docker/ci.sh" ]] || fail '缺少 ci.sh'
+! grep -Eq 'python3[[:space:]]+(-[^[:space:]]+[[:space:]]+)*-c|python3[[:space:]]+-[[:space:]]|^(from|import|class) ' "$root/example/ansible-docker/ci.sh" || fail '网络验收禁止自定义 Python 代码'
 mkdir -p "$work/project/example/ansible-docker/files" "$work/bin"
 example="$work/project/example/ansible-docker"
 cp "$root/example/ansible-docker/"{ci.sh,inventory.ini,install.yaml} "$example/"
@@ -22,7 +23,7 @@ out="$(dirname "$0")/artifacts/$EXPECTED_ARCH"
 mkdir -p "$out"
 [[ ! -f "$RUNTIME_FIXTURE" ]] || cp "$RUNTIME_FIXTURE" "$out/ansible-runtime-$EXPECTED_ARCH.tar"
 [[ ! -f "$BMC_FIXTURE" ]] || cp -p "$BMC_FIXTURE" "$out/bmc-$EXPECTED_ARCH"
-cp "$BUNDLE_FIXTURE" "$out/docker-offline-29.9.3-$EXPECTED_ARCH.tar.gz"
+cp "$BUNDLE_FIXTURE" "$out/docker-offline-29.10.2-$EXPECTED_ARCH.tar.gz"
 rocky="$out/rocky-deps-10-$EXPECTED_ARCH.tar.gz"
 rm -rf "$rocky"
 case "${ROCKY_BUNDLE_KIND:-valid}" in
@@ -98,12 +99,133 @@ case "$1" in
                     printf 'localhost : ok=20 changed=7 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n'
                 fi
                 exit "${RUN_STATUS:-0}" ;;
+            'sudo bash -s -- '*)
+                script=$(cat)
+                [[ "$script" == *'nft list table ip docker-bridges'* && "$script" == *'nft list table ip6 docker-bridges'* ]] || exit 81
+                [[ "$script" == *'docker load'* && "$script" == *'--pull=never'* && "$script" != *'registry-1.docker.io'* ]] || exit 82
+                [[ "${NETWORK_STATUS:-0}" == 0 ]] || exit "$NETWORK_STATUS"
+                vm_path='export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+                script=${script/"$vm_path"/}
+                [[ "$script" != *'/usr/local/sbin:'* ]] || { printf 'mock 未移除 VM PATH\n' >&2; exit 71; }
+                PATH="$NETWORK_BIN:$PATH" bash -s -- "$EXPECTED_ARCH" <<< "$script" ;;
             'sudo bash -c '*) exit "${VERIFY_STATUS:-0}" ;;
             *) printf '未处理 mock 命令 %s\n' "$*" >&2; exit 90 ;;
         esac ;;
     *) exit 89 ;;
 esac
 SH
+mkdir "$work/network-bin"
+cat > "$work/network-bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'docker %s\n' "$*" >> "$RECORD"
+case "$1" in
+    load) [[ "$*" == "load --input /mnt/bmc/example/ansible-docker/artifacts/$EXPECTED_ARCH/ansible-runtime-$EXPECTED_ARCH.tar" ]] ;;
+    network)
+        case "$2" in
+            create)
+                if [[ "${NAME_CONFLICT:-}" == network ]]; then touch "$NETWORK_STATE.existing-network"; exit 46; fi
+                [[ "${NETWORK_CREATE_STATUS:-0}" == 0 ]] || exit "$NETWORK_CREATE_STATUS"
+                touch "$NETWORK_STATE.network"
+                printf 'owned-network\n' ;;
+            rm)
+                if [[ "$3" != owned-network && -e "$NETWORK_STATE.existing-network" ]]; then
+                    rm "$NETWORK_STATE.existing-network"
+                else
+                    [[ -e "$NETWORK_STATE.network" ]] || exit 80
+                    rm "$NETWORK_STATE.network"
+                fi
+                exit "${NETWORK_CLEANUP_STATUS:-0}" ;;
+            *) exit 75 ;;
+        esac ;;
+    create)
+        [[ "$*" == *'--pull=never'* && "$*" == *"bmc-ansible-docker:29.10.2-$EXPECTED_ARCH"* ]] || exit 76
+        [[ -f "$NETWORK_STATE.network" ]] || exit 77
+        if [[ "$*" == *'--network-alias http-service'* ]]; then kind=server; else kind=client; fi
+        if [[ "${NAME_CONFLICT:-}" == "$kind" ]]; then touch "$NETWORK_STATE.existing-$kind"; exit 46; fi
+        [[ "${CONTAINER_CREATE_FAILURE:-}" != "$kind" ]] || exit 47
+        touch "$NETWORK_STATE.$kind"
+        if [[ "$kind" == server ]]; then
+            [[ "$*" == *'--publish 127.0.0.1::8080'* ]] || exit 78
+            [[ "$*" == *'printf'* && "$*" == *'/tmp/bmc-network/index.html'* && "$*" == *'python3 -m http.server --directory /tmp/bmc-network --bind 0.0.0.0 8080'* ]] || exit 78
+            [[ "$*" == *'bmc-network-ok-'* ]] || exit 78
+        else
+            [[ "$*" == *'http-service 8080'* && "$*" == *'bmc-network-ok-'* ]] || exit 79
+            while [[ "$1" != "bmc-ansible-docker:29.10.2-$EXPECTED_ARCH" ]]; do shift; done
+            shift
+            printf '%q ' "$@" > "$NETWORK_STATE.client-command"
+        fi
+        printf 'owned-%s\n' "$kind" ;;
+    start)
+        case "$*" in
+            'start owned-server') [[ -e "$NETWORK_STATE.server" ]]; exit "${SERVER_STATUS:-0}" ;;
+            'start -a owned-client')
+                [[ -e "$NETWORK_STATE.client" ]] || exit 80
+                [[ "${CLIENT_STATUS:-0}" == 0 ]] || exit "$CLIENT_STATUS"
+                bash "$NETWORK_STATE.client-command" ;;
+            *) exit 74 ;;
+        esac ;;
+    port)
+        [[ -f "$NETWORK_STATE.server" ]] || exit 80
+        printf '%s\n' "${PUBLISHED_PORT:-127.0.0.1:49152}" ;;
+    rm)
+        status=0
+        shift 2
+        for container in "$@"; do
+            case "$container" in
+                owned-server|owned-client) kind=${container#owned-} ;;
+                existing-server|existing-client) kind=$container ;;
+                *) exit 74 ;;
+            esac
+            [[ -e "$NETWORK_STATE.$kind" ]] || status=1
+            rm -f "$NETWORK_STATE.$kind"
+            if [[ "${CONTAINER_CLEANUP_STATUS:-0}" != 0 ]]; then status=$CONTAINER_CLEANUP_STATUS; fi
+        done
+        exit "$status" ;;
+    *) exit 74 ;;
+esac
+SH
+cat > "$work/network-bin/nft" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == 'list table ip docker-bridges' || "$*" == 'list table ip6 docker-bridges' ]]
+SH
+cat > "$work/network-bin/sysctl" <<'SH'
+#!/usr/bin/env bash
+printf '1\n'
+SH
+cat > "$work/network-bin/timeout" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2 $3" == '5 bash -c' ]] || exit 73
+probe=$4
+host=$6
+port=$7
+expected=$8
+[[ "$probe" == *'/dev/tcp/"$1"/"$2"'* && "$probe" == *'GET / HTTP/1.0'* ]] || exit 72
+case "$host:$port" in
+    http-service:8080) printf 'client-http\n' >> "$RECORD" ;;
+    127.0.0.1:49152)
+        printf 'host-http %s:%s\n' "$host" "$port" >> "$RECORD"
+        [[ "${HOST_HTTP_STATUS:-0}" == 0 ]] || exit "$HOST_HTTP_STATUS" ;;
+    *) exit 73 ;;
+esac
+[[ "${HTTP_TIMEOUT:-0}" == 0 ]] || exit 124
+printf 'HTTP/1.0 %s\r\nContent-Type: text/html\r\n\r\n%s' "${HTTP_STATUS:-200 OK}" "${HTTP_BODY:-$expected}" > "$NETWORK_STATE.response"
+socket='exec 3<>/dev/tcp/"$1"/"$2"'
+probe=${probe/"$socket"/'exec 3< "$NETWORK_STATE.response"'}
+probe=${probe/'>&3'/'> "$NETWORK_STATE.request"'}
+# Bash 3.2 的 errexit 不处理独立 [[ ]]；mock 保留 VM 中 HTTP 状态检查的失败结果。
+probe=${probe/$' ]]\n'/$' ]] || exit $?\n'}
+[[ "$probe" != *'/dev/tcp/'* && "$probe" == *'exec 3< "$NETWORK_STATE.response"'* ]] || { printf 'mock 未替换 HTTP socket\n' >&2; exit 70; }
+bash -c "$probe" bash "$host" "$port" "$expected"
+grep -Fq "Host: $host" "$NETWORK_STATE.request"
+SH
+cat > "$work/network-bin/sleep" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == 0.2 ]]
+SH
+chmod +x "$work/network-bin/"*
+export NETWORK_BIN="$work/network-bin" NETWORK_STATE="$work/network-state"
 # 可信连接中的 host 公钥读取在 mock VM 上改为夹具，不接触宿主密钥。
 original=$(< "$example/ci.sh")
 printf '%s\n' "${original//\/etc\/ssh\/ssh_host_ed25519_key.pub/$work/host.pub}" > "$example/ci.sh"
@@ -116,6 +238,11 @@ cleaned() {
     if [[ -f "$CREDENTIAL_RECORD" ]]; then
         [[ ! -e "$(< "$CREDENTIAL_RECORD")" ]] || fail '退出未清理凭据'
         rm "$CREDENTIAL_RECORD"
+    fi
+    [[ ! -e "$NETWORK_STATE.network" && ! -e "$NETWORK_STATE.server" && ! -e "$NETWORK_STATE.client" ]] || fail '退出未清理网络或容器'
+    if [[ -n "${NAME_CONFLICT:-}" ]]; then
+        [[ -e "$NETWORK_STATE.existing-$NAME_CONFLICT" ]] || fail "误删既有 $NAME_CONFLICT"
+        rm "$NETWORK_STATE.existing-$NAME_CONFLICT"
     fi
     ! grep -Fq identity-fixture "$work/output" || fail '日志输出了私钥'
     ! grep -Eq '^((delete|create)|.*known_hosts|.*ssh-keyscan)' "$RECORD" || fail '操作了禁止资源'
@@ -185,7 +312,10 @@ for HOST_ARCH in arm64 x86_64; do
         [[ $(grep -c "shell $vm cat /proc/sys/kernel/random/boot_id" "$RECORD") == 2 ]] || fail "$vm 未比较 boot ID"
         [[ $(grep -c "shell $vm sudo systemctl show docker.service -p MainPID --value" "$RECORD") == 2 ]] || fail "$vm 未比较 MainPID"
         [[ $(grep -c "shell $vm rmdir -- /tmp/ansible-docker-ssh" "$RECORD") == 1 ]] || fail "$vm 未独立清理凭据"
+        [[ $(grep -c "shell $vm sudo bash -s -- " "$RECORD") == 1 ]] || fail "$vm 未检查 nftables 表和真实网络"
     done
+    [[ $(grep -c '^docker network create ' "$RECORD") == 2 ]] || fail '未创建本地自定义 bridge'
+    [[ $(grep -c '^host-http ' "$RECORD") == 2 ]] || fail '宿主未检查已发布 HTTP 端口'
     sequence=$(awk '
         /^list .* --format \{\{\.Arch\}\}$/ { print "preflight " $2 }
         /^shell .* uname -r$/ { print "kernel" }
@@ -206,6 +336,42 @@ for HOST_ARCH in arm64 x86_64; do
         ! grep -q " mktemp -d " "$RECORD" || fail "Rocky 包 $kind 仍然准备凭据"
         ! grep -q " ansible-playbook " "$RECORD" || fail "Rocky 包 $kind 仍然安装"
     done
+    for conflict in network server client; do
+        NAME_CONFLICT="$conflict" reject 46
+        ! grep -q '^docker ps ' "$RECORD" || fail '清理仍按名称查找容器'
+    done
+    NETWORK_CREATE_STATUS=47 reject 47
+    ! grep -Eq '^docker (rm|network rm) ' "$RECORD" || fail '创建网络失败仍清理未创建资源'
+    for kind in server client; do
+        CONTAINER_CREATE_FAILURE="$kind" reject 47
+        ! grep -Fq "docker rm -f owned-$kind" "$RECORD" || fail '清理了创建失败的容器'
+        grep -Fq 'docker network rm owned-network' "$RECORD" || fail '创建容器失败未按 ID 清理网络'
+    done
+    for failure in SERVER_STATUS CLIENT_STATUS HOST_HTTP_STATUS; do
+        export "$failure=44"
+        reject 44
+        unset "$failure"
+        grep -q '^docker rm -f ' "$RECORD" || fail "$failure 失败未清理容器"
+        grep -q '^docker network rm ' "$RECORD" || fail "$failure 失败未清理网络"
+    done
+    [[ $(grep -c '^client-http$' "$RECORD" || true) == 1 ]] || fail '客户端没有通过服务名请求 HTTP'
+    for bad_http in HTTP_STATUS HTTP_BODY HTTP_TIMEOUT; do
+        case "$bad_http" in HTTP_STATUS) value='503 Unavailable' ;; HTTP_BODY) value=wrong ;; HTTP_TIMEOUT) value=1 ;; esac
+        export "$bad_http=$value"
+        if [[ "$bad_http" == HTTP_TIMEOUT ]]; then reject 124; else reject 1; fi
+        unset "$bad_http"
+        [[ $(grep -c '^client-http$' "$RECORD") == 10 ]] || fail 'HTTP 失败没有有界重试'
+        ! grep -q '^host-http ' "$RECORD" || fail '客户端失败仍然检查宿主端口'
+    done
+    PUBLISHED_PORT=invalid reject 1
+    NETWORK_CLEANUP_STATUS=45 reject 1
+    CLIENT_STATUS=44 NETWORK_CLEANUP_STATUS=45 reject 44
+    CONTAINER_CLEANUP_STATUS=45 reject 1
+    CLIENT_STATUS=44 CONTAINER_CLEANUP_STATUS=45 reject 44
+    grep -Fq 'docker rm -f owned-server' "$RECORD" || fail '清理客户端失败未继续清理服务端'
+    grep -Fq 'docker network rm owned-network' "$RECORD" || fail '清理容器失败未继续清理网络'
+    NETWORK_STATUS=43 reject 43
+    [[ $(grep -c ' ansible-playbook ' "$RECORD") == 2 ]] || fail '网络失败后继续安装其他 VM'
     SECOND_CHANGED=1 reject 1
     PID_CHANGED=1 reject 1
     BOOT_CHANGED=1 reject 1

@@ -42,11 +42,9 @@
     owner: root
     group: root
 
-- name: 检查 Rocky 全部材料摘要和公钥
+- name: 检查 Rocky 材料完整性
   ansible.builtin.shell: |
     set -euo pipefail
-    sha256sum -c SHA256SUMS
-    echo '7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831  RPM-GPG-KEY-Rocky-10' | sha256sum -c -
     for package in iptables-nft nftables kernel-modules-extra; do
       compgen -G "rpms/$package-*.{{ ansible_facts.architecture }}.rpm" > /dev/null || {
         echo "缺少 $package 离线 RPM" >&2; exit 1;
@@ -94,7 +92,7 @@
   ansible.builtin.shell: |
     set -euo pipefail
     missing=false
-    for module in overlay br_netfilter nf_tables; do
+    for module in overlay br_netfilter nf_tables nf_conntrack nf_nat nft_chain_nat nft_masq veth bridge; do
       if ! modprobe -n "$module" > /dev/null 2>&1; then missing=true; fi
     done
     if "$missing"; then

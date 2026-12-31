@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-set -euo pipefail
-fail() { printf '[ansible-docker-ci] %s\n' "$*" >&2; exit 1; }
+set -Eeuo pipefail
+stack_error() {
+    local status=$1 frame=0
+    printf '[ansible-docker-ci] 失败（退出码 %s）\n' "$status" >&2
+    while caller "$frame" >&2; do frame=$((frame + 1)); done
+    exit "$status"
+}
+trap 'stack_error "$?"' ERR
+fail() { printf '[ansible-docker-ci] %s\n' "$*" >&2; stack_error 1; }
 log() { printf '[ansible-docker-ci] %s\n' "$*"; }
 [[ $# -eq 0 ]] || fail 'ci.sh 只接受零参数'
 root=$(cd "$(dirname "$0")" && pwd -P)
@@ -42,7 +49,7 @@ check_artifacts() {
     log '检查新生成的产物'
     runtime="$root/artifacts/$arch/ansible-runtime-$arch.tar"
     bmc="$root/artifacts/$arch/bmc-$arch"
-    bundle="$root/artifacts/$arch/docker-offline-29.9.3-$arch.tar.gz"
+    bundle="$root/artifacts/$arch/docker-offline-29.10.2-$arch.tar.gz"
     [[ -f "$runtime" && ! -L "$runtime" && -r "$runtime" ]] || fail "缺少普通 runtime 文件：$runtime"
     command -v plutil > /dev/null || fail 'runtime 预检缺少平台工具 plutil'
     tar -tf "$runtime" > /dev/null || fail 'runtime tar 归档损坏'
@@ -122,8 +129,83 @@ install_and_verify() {
         if [[ "$pass" == 1 ]]; then pid=$current_pid; else [[ "$pid" == "$current_pid" ]] || fail '第二遍安装改变了 Docker MainPID'; fi
         log "检查 Docker 服务端版本和服务 vm=$vm pass=$pass"
         limactl shell "$vm" sudo bash -c \
-            'set -euo pipefail; /usr/local/bin/docker version; test "$(/usr/local/bin/docker version --format "{{.Server.Version}}")" = 29.9.3; systemctl is-active docker; systemctl is-enabled docker; test "$(/usr/local/bin/docker info --format "{{.DockerRootDir}}")" = /data/docker; test -S /var/run/docker.sock; parent=$(systemctl show docker.service -p MainPID --value); pgrep -P "$parent" -x containerd'
+            'set -euo pipefail; /usr/local/bin/docker version; test "$(/usr/local/bin/docker version --format "{{.Server.Version}}")" = 29.10.2; systemctl is-active docker; systemctl is-enabled docker; test "$(/usr/local/bin/docker info --format "{{.DockerRootDir}}")" = /data/docker; test -S /var/run/docker.sock; parent=$(systemctl show docker.service -p MainPID --value); pgrep -P "$parent" -x containerd'
     done
+    log "检查原生 nftables 表、本地容器 DNS/HTTP 和发布端口 vm=$vm"
+    limactl shell "$vm" sudo bash -s -- "$arch" <<'SH'
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+nft list table ip docker-bridges
+nft list table ip6 docker-bridges
+test "$(sysctl -n net.ipv4.ip_forward)" = 1
+test "$(sysctl -n net.ipv6.conf.all.forwarding)" = 1
+docker load --input "/mnt/bmc/example/ansible-docker/artifacts/$1/ansible-runtime-$1.tar"
+# 只复用离线 runtime；自定义 bridge 提供服务名 DNS，不访问公网。
+image="bmc-ansible-docker:29.10.2-$1"
+network="bmc-network-$$"
+server="$network-server"
+client="$network-client"
+network_id= server_id= client_id=
+cleanup_network() {
+    status=$?
+    trap - EXIT
+    for container in "$client_id" "$server_id"; do
+        [[ -n "$container" ]] || continue
+        if ! docker rm -f "$container"; then
+            echo "网络验收容器清理失败：$container" >&2
+            if [[ "$status" == 0 ]]; then status=1; fi
+        fi
+    done
+    if [[ -n "$network_id" ]] && ! docker network rm "$network_id"; then
+        echo '网络验收 bridge 清理失败' >&2
+        if [[ "$status" == 0 ]]; then status=1; fi
+    fi
+    exit "$status"
+}
+trap cleanup_network EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+network_id=$(docker network create "$network")
+response="bmc-network-ok-$network"
+check_http() {
+    local attempt status=1
+    for attempt in {1..10}; do
+        if timeout 5 bash -c '
+            set -euo pipefail
+            exec 3<>/dev/tcp/"$1"/"$2"
+            printf "GET / HTTP/1.0\r\nHost: %s\r\n\r\n" "$1" >&3
+            IFS= read -r status <&3
+            [[ "$status" == $'\''HTTP/1.0 200 OK\r'\'' || "$status" == $'\''HTTP/1.1 200 OK\r'\'' ]]
+            while IFS= read -r header <&3; do
+                [[ "$header" != $'\''\r'\'' ]] || break
+            done
+            body=$(cat <&3)
+            [[ "$body" == "$3" ]]
+        ' bash "$1" "$2" "$3"; then
+            return 0
+        else
+            status=$?
+        fi
+        sleep 0.2
+    done
+    echo "HTTP 验收失败：$1:$2" >&2
+    return "$status"
+}
+server_id=$(docker create --name "$server" --pull=never --network "$network" --network-alias http-service \
+    --publish 127.0.0.1::8080 "$image" bash -c '
+        set -euo pipefail
+        mkdir -p /tmp/bmc-network
+        printf "%s" "$1" > /tmp/bmc-network/index.html
+        exec python3 -m http.server --directory /tmp/bmc-network --bind 0.0.0.0 8080
+    ' bash "$response")
+docker start "$server_id"
+client_id=$(docker create --name "$client" --pull=never --network "$network" "$image" \
+    bash -c "$(declare -f check_http); check_http http-service 8080 \"\$1\"" bash "$response")
+docker start -a "$client_id"
+published=$(docker port "$server_id" 8080/tcp)
+[[ "$published" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || { echo "发布端口无效：$published" >&2; exit 1; }
+check_http 127.0.0.1 "${BASH_REMATCH[1]}" "$response"
+SH
     [[ "$boot_id" == "$(limactl shell "$vm" cat /proc/sys/kernel/random/boot_id)" ]] || fail "安装期间 VM 发生重启：$vm"
     log "完成 vm=$vm changed=0 MainPID=$pid boot_id=$boot_id"
 }
