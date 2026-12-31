@@ -95,12 +95,13 @@ SH
         fi
         [[ -z $(find "$DEST" -mindepth 1 -type d -print) ]] || fail "竞争失败遗留临时目录 $race"
     done
-    cp /usr/bin/sleep "$DEST/containerd"
+    cp /bin/sh "$DEST/containerd"
     chmod 755 "$DEST/containerd"
-    "$DEST/containerd" 60 &
+    "$DEST/containerd" -c 'while :; do :; done' &
     running=$!
     trap 'kill "$running" 2>/dev/null || :; rm -rf -- "$work"' EXIT
     cp /usr/bin/true containerd
+    kill -0 "$running" || fail '替换前旧进程已退出'
     bash "$work/install.sh" > "$work/output" 2>&1 || fail '无法替换运行中可执行文件'
     kill -0 "$running" || fail '替换中断了旧进程'
     "$DEST/containerd" || fail '替换后新程序无法执行'
