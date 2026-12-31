@@ -7,6 +7,8 @@ bash "$root/example/ansible-docker/tests/ansible-docker-sources_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-rpm_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-kernel_test.sh"
 bash "$root/example/ansible-docker/tests/ansible-docker-nftables_test.sh"
+# 默认源检查不继承调用方配置；官方源覆盖由 mirrors 测试单独检查。
+unset DOCKER_REGISTRY DOCKER_STATIC_MIRROR ROCKY_MIRROR ROCKY_FALLBACK_MIRROR DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR
 work=$(mktemp -d "${TMPDIR:-/tmp}/ansible-docker.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
