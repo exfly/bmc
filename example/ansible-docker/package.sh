@@ -16,9 +16,9 @@ version=29.10.2
 key_checksum=7f517e9ca329b042228e9a35e74e1b260513ed9c786d5ebcc459e623855f2831
 DOCKER_STATIC_MIRROR=${DOCKER_STATIC_MIRROR-https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable}
 ROCKY_MIRROR=${ROCKY_MIRROR-https://mirrors.aliyun.com/rockylinux}
-ROCKY_FALLBACK_MIRROR=${ROCKY_FALLBACK_MIRROR-https://dl.rockylinux.org/pub/rocky}
-DEBIAN_MIRROR=${DEBIAN_MIRROR-https://deb.debian.org/debian}
-DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR-https://deb.debian.org/debian-security}
+ROCKY_FALLBACK_MIRROR=${ROCKY_FALLBACK_MIRROR-https://mirrors.aliyun.com/rockylinux}
+DEBIAN_MIRROR=${DEBIAN_MIRROR-https://mirrors.tuna.tsinghua.edu.cn/debian}
+DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR-https://mirrors.tuna.tsinghua.edu.cn/debian-security}
 
 check_prerequisites() {
     [[ $# -eq 0 ]] || fail 'package.sh 只接受零参数'
@@ -84,7 +84,7 @@ set -euo pipefail
 arch=$1
 target_kernel=${2:-}
 rocky_mirror=${3-https://mirrors.aliyun.com/rockylinux}
-rocky_fallback_mirror=${4-https://dl.rockylinux.org/pub/rocky}
+rocky_fallback_mirror=${4-https://mirrors.aliyun.com/rockylinux}
 if [[ -n "$target_kernel" ]]; then
     [[ "$target_kernel" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(\.[0-9]+)*\.el10(_[0-9]+)?\.$arch$ ]] || { echo "Rocky 目标内核版本或架构非法：$target_kernel" >&2; exit 1; }
 fi
@@ -115,13 +115,13 @@ dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir=/out
     iptables-nft nftables iproute kmod
 if ! dnf download --resolve --alldeps --setopt=install_weak_deps=False --destdir=/out/rpms "kernel-modules-extra-$kernel"; then
     [[ -n "$target_kernel" ]] || { echo "Rocky 内核模块下载失败：$kernel" >&2; exit 1; }
-    echo "仓库无法下载目标内核模块，尝试 Rocky 官方精确版本文件：$kernel"
-    # 旧版模块可能仍在官方目录中，但已不在仓库元数据中；目标须已安装同版 core 包。
+    echo "仓库无法下载目标内核模块，尝试 Rocky 回退源精确版本文件：$kernel"
+    # 旧版模块可能仍在回退源目录中，但已不在仓库元数据中；目标须已安装同版 core 包。
     for package in kernel-modules kernel-modules-extra; do
         file="/out/rpms/$package-$kernel.rpm"
         curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 240 --retry 2 \
             --output "$file" "$rocky_fallback_mirror/$releasever/BaseOS/$arch/os/Packages/k/$package-$kernel.rpm"
-        [[ "$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "$file")" == "$package-$kernel" ]] || { echo "官方 RPM 版本不匹配：$file" >&2; exit 1; }
+        [[ "$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "$file")" == "$package-$kernel" ]] || { echo "回退 RPM 版本不匹配：$file" >&2; exit 1; }
     done
 fi
 cp /etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10 /out/

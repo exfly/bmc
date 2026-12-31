@@ -144,7 +144,12 @@ OFFLINE=1 run_runc
 rm "$work/repo/bin/runc"
 OFFLINE=1 run_runc
 [[ ! -s "$RECORD" && "$(< "$work/repo/bin/runc")" == runtime ]]
-# 未设置与显式空值表示同一个直连来源。
+# 默认代理与显式相同代理共用缓存，显式空值必须单独获取直连摘要。
+GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ OFFLINE=1 run_runc
+[[ ! -s "$RECORD" ]]
+GITHUB_RELEASE_PROXY_PREFIX= OFFLINE=1 reject_runc
+GITHUB_RELEASE_PROXY_PREFIX= run_runc
+: > "$RECORD"
 GITHUB_RELEASE_PROXY_PREFIX= OFFLINE=1 run_runc
 [[ ! -s "$RECORD" ]]
 # 来源、架构、版本都不能复用已有快照。

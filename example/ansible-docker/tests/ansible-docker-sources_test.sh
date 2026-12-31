@@ -64,7 +64,10 @@ for mirror in https://mirrors.tuna.tsinghua.edu.cn/alpine https://apk.example:84
     for repo in main community; do grep -Fxq "$base/edge/$repo" "$work/apk/repositories" || fail "APK 丢失 $repo"; done
     grep -Fxq -- "--repository=$base/edge/testing/" "$RECORD" || fail 'testing 未与普通 APK 源统一 HTTPS'
 done
-for pair in 'https://deb.debian.org/debian https://deb.debian.org/debian-security' 'https://apt.example:8443/path%20name+extra/// https://security.example/debian///'; do
+for required in 'ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian' 'ARG DEBIAN_SECURITY_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian-security'; do
+    grep -Fxq "$required" "$debian" || fail "Debian 缺少国内默认：$required"
+done
+for pair in 'https://mirrors.tuna.tsinghua.edu.cn/debian https://mirrors.tuna.tsinghua.edu.cn/debian-security' 'https://deb.debian.org/debian https://deb.debian.org/debian-security' 'https://apt.example:8443/path%20name+extra/// https://security.example/debian///'; do
     read -r DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR <<< "$pair"
     export DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR
     printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main\n' > "$work/apt/sources.list.d/debian.sources"

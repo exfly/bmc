@@ -4,7 +4,7 @@ export GO111MODULE=on
 export GOPROXY ?= https://goproxy.cn,direct
 export GOSUMDB ?= sum.golang.google.cn
 export GITHUB_RELEASE_PROXY_PREFIX ?= https://gh-proxy.org/
-export ALPINE_MIRROR ?= https://dl-cdn.alpinelinux.org/alpine
+export ALPINE_MIRROR ?= https://mirrors.tuna.tsinghua.edu.cn/alpine
 export GOPRIVATE=github.com/exfly
 export GONOPROXY=github.com/exfly
 

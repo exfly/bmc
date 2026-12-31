@@ -1,7 +1,7 @@
 ARG DOCKER_REGISTRY=docker.1ms.run
 FROM ${DOCKER_REGISTRY:-docker.1ms.run}/library/debian:13
-ARG DEBIAN_MIRROR=https://deb.debian.org/debian
-ARG DEBIAN_SECURITY_MIRROR=https://deb.debian.org/debian-security
+ARG DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian
+ARG DEBIAN_SECURITY_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian-security
 # 基础镜像没有 CA；先用指定镜像的 HTTP 仓库安装证书，APT 仍校验 GPG 签名，再切回 HTTPS。
 RUN for variable in DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR; do \
         case "$variable" in DEBIAN_MIRROR) mirror=$DEBIAN_MIRROR ;; *) mirror=$DEBIAN_SECURITY_MIRROR ;; esac; \

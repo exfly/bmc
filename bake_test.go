@@ -199,7 +199,7 @@ func TestBakeMirrorArgs(t *testing.T) {
 		"GOPROXY":                     "https://goproxy.cn,direct",
 		"GOSUMDB":                     "sum.golang.google.cn",
 		"GITHUB_RELEASE_PROXY_PREFIX": "https://gh-proxy.org/",
-		"ALPINE_MIRROR":               "https://dl-cdn.alpinelinux.org/alpine",
+		"ALPINE_MIRROR":               "https://mirrors.tuna.tsinghua.edu.cn/alpine",
 	}
 	for _, value := range []string{"<unset>", "", "https://mirror.example/path/"} {
 		t.Run(value, func(t *testing.T) {

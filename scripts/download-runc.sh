@@ -26,6 +26,7 @@ done
 [[ -d "$cache" && -O "$cache" ]] || fail 'runc 缓存目录必须归当前用户所有'
 mode=$(stat -c %a "$cache" 2>/dev/null || stat -f %Lp "$cache")
 (( (8#$mode & 0022) == 0 )) || fail 'runc 缓存目录不能允许其他用户写入'
+export GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX-https://gh-proxy.org/}
 # 快照绑定首次获取时的来源策略，不代表离线重新向官方确认。
 key=$(printf '%s\n' "$version" "$arch" "${GITHUB_RELEASE_PROXY_PREFIX-}" | sha256sum)
 key=${key%% *}

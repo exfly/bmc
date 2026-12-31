@@ -83,7 +83,7 @@ Bake defaults to `VERSION=dev`; override with `VERSION=v1.0.0 bash scripts/build
 
 ## 下载源配置
 
-构建和开发入口支持环境变量覆盖：`DOCKER_REGISTRY`（默认 `docker.1ms.run`，`docker.io` 直连）、`GOPROXY`、`GOSUMDB`、`GITHUB_RELEASE_PROXY_PREFIX`、`ALPINE_MIRROR`。Go 变量保留用户配置；GitHub 代理前缀为空时直连。
+构建和开发入口支持环境变量覆盖：`DOCKER_REGISTRY`（默认 `docker.1ms.run`，`docker.io` 直连）、`GOPROXY`、`GOSUMDB`、`GITHUB_RELEASE_PROXY_PREFIX`、`ALPINE_MIRROR`。Go 变量保留用户配置；构建和独立 runc 下载默认使用 `https://gh-proxy.org/`，显式空前缀直连。Alpine 默认清华源，GitHub Actions 通过公共 env 对全部 job 显式设置官方源。
 
 Ansible 打包使用 `DEBIAN_MIRROR`、`DEBIAN_SECURITY_MIRROR`、`DOCKER_STATIC_MIRROR`、`ROCKY_MIRROR`、`ROCKY_FALLBACK_MIRROR`。Lima 镜像使用 `LIMA_ROCKY_IMAGE_BASE_URL`、`LIMA_UBUNTU_IMAGE_BASE_URL`。这些源基地址不能设为空值，修改源不关闭摘要、签名或 TLS 检查。
 
