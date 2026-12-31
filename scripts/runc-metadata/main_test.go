@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,30 @@ func TestRunInvalidDigest(t *testing.T) {
 			require.Empty(t, output.String())
 		})
 	}
+}
+
+//nolint:paralleltest,reassign // 正式入口读取进程参数和标准输入输出，测试结束前恢复，不能并行。
+func TestMainSuccess(t *testing.T) {
+	input, err := os.CreateTemp(t.TempDir(), "input")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, input.Close()) })
+	output, err := os.CreateTemp(t.TempDir(), "output")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, output.Close()) })
+	digest := "sha256:" + strings.Repeat("a", 64)
+	_, err = input.WriteString(`{"tag_name":"v1","assets":[{"name":"asset","digest":"` + digest + `"}]}`)
+	require.NoError(t, err)
+	_, err = input.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	args, stdin, stdout := os.Args, os.Stdin, os.Stdout
+	t.Cleanup(func() { os.Args, os.Stdin, os.Stdout = args, stdin, stdout })
+	os.Args, os.Stdin, os.Stdout = []string{"runc-metadata", "v1", "asset"}, input, output
+	main()
+	_, err = output.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	data, err := io.ReadAll(output)
+	require.NoError(t, err)
+	require.Equal(t, digest+"\n", string(data))
 }
 
 func TestMainFailure(t *testing.T) {

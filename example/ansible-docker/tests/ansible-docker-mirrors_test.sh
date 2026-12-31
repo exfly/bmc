@@ -61,13 +61,37 @@ grep -Fq 'baseurl=$rocky_mirror/$releasever/$repository/\$basearch/os/' "$CONTAI
 grep -Fq '"$rocky_fallback_mirror/$releasever/BaseOS/$arch/os/Packages/k/$package-$kernel.rpm"' "$CONTAINER_SCRIPT" || fail '内核文件回退未使用传入基地址'
 # runtime 仍从 stdin 构建，不得改成目录 context。
 script=${script%main \"\$@\"*}
-printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; build_runtime' > "$package"
+printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; debian_base=${TEST_DEBIAN_BASE:-}; build_runtime' > "$package"
 export DEBIAN_MIRROR='https://apt.example/debian///' DEBIAN_SECURITY_MIRROR='https://security.example/debian-security///'
-run
-for expected in --build-arg DOCKER_REGISTRY=registry.example:5000 DEBIAN_MIRROR=https://apt.example/debian DEBIAN_SECURITY_MIRROR=https://security.example/debian-security -; do
-    grep -Fxq -- "$expected" "$RECORD" || fail "runtime 构建未收到 $expected"
+for TEST_DEBIAN_BASE in '' "registry.example:5000/library/debian@sha256:$(printf '%064d' 1)"; do
+    export TEST_DEBIAN_BASE
+    run
+    for expected in --build-arg DOCKER_REGISTRY=registry.example:5000 DEBIAN_MIRROR=https://apt.example/debian DEBIAN_SECURITY_MIRROR=https://security.example/debian-security -; do
+        grep -Fxq -- "$expected" "$RECORD" || { cat "$work/output"; fail "runtime 构建未收到 $expected"; }
+    done
+    if [[ -n "$TEST_DEBIAN_BASE" ]]; then
+        grep -Fxq -- --build-context "$RECORD" || fail 'runtime 缺少 digest context 参数'
+        grep -Fxq "registry.example:5000/library/debian:13=docker-image://$TEST_DEBIAN_BASE" "$RECORD" || fail 'runtime 未绑定指定来源的 digest'
+    else
+        ! grep -Fxq -- --build-context "$RECORD" || fail '无 digest 时不应传入 context'
+    fi
+    cmp "$root/example/ansible-docker/Dockerfile" "$RUNTIME_DOCKERFILE" || fail 'runtime 未从 stdin 读取正式 Dockerfile'
 done
-cmp "$root/example/ansible-docker/Dockerfile" "$RUNTIME_DOCKERFILE" || fail 'runtime 未从 stdin 读取正式 Dockerfile'
+case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; *) arch=amd64 ;; esac
+mkdir -p "$work/project/scripts"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" >> "$RECORD"' 'exit 21' > "$work/project/scripts/build.sh"
+printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; go_base=${TEST_GO_BASE:-}; go_image=registry.example:5000/library/golang:fixture-alpine; build_bmc' > "$package"
+for TEST_GO_BASE in '' "registry.example:5000/library/golang@sha256:$(printf '%064d' 2)"; do
+    export TEST_GO_BASE
+    run
+    grep -Fxq "build-$arch" "$RECORD" || { cat "$work/output"; fail 'bmc 未调用构建脚本'; }
+    grep -Fxq "build-$arch.output=type=local,dest=$work/bmc" "$RECORD" || fail 'bmc 未使用独立输出目录'
+    if [[ -n "$TEST_GO_BASE" ]]; then
+        grep -Fxq "build-$arch.contexts.registry.example:5000/library/golang:fixture-alpine=docker-image://$TEST_GO_BASE" "$RECORD" || fail 'bmc 未绑定指定来源的 digest'
+    else
+        ! grep -Fq '.contexts.' "$RECORD" || fail '无 digest 时不应传入 Bake context'
+    fi
+done
 printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; package_docker' > "$package"
 export DOCKER_STATIC_MIRROR='https://static.example/docker///'
 run

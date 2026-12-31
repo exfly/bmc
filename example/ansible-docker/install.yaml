@@ -32,6 +32,12 @@
 
     - name: 收集目标系统信息
       ansible.builtin.setup:
+        gather_subset:
+          - '!all'
+          - '!min'
+          - platform
+          - distribution
+          - service_mgr
 
     - name: 限定已验证的目标系统
       ansible.builtin.assert:
@@ -262,14 +268,39 @@
       changed_when: false
 
     - name: 安装静态二进制，比较内容而非 creates
-      ansible.builtin.copy:
-        src: "{{ docker_payload }}/docker/{{ item }}"
-        dest: "/usr/local/bin/{{ item }}"
-        remote_src: true
-        owner: root
-        group: root
-        mode: '0755'
-      loop: "{{ docker_binaries }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        staging=''
+        trap 'if test -n "$staging"; then rm -rf -- "$staging"; fi' EXIT
+        trap 'exit 1' HUP INT TERM
+        for binary in containerd containerd-shim-runc-v2 ctr docker docker-init docker-proxy dockerd runc; do
+          destination="/usr/local/bin/$binary"
+          test -f "$binary" && test ! -L "$binary" || { echo "候选二进制丢失或类型错误 $binary" >&2; exit 1; }
+          test ! -L "$destination" || { echo "拒绝覆盖符号链接 $destination" >&2; exit 1; }
+          if test -e "$destination"; then
+            test -f "$destination" || { echo "目标二进制类型错误 $destination" >&2; exit 1; }
+            if cmp -s -- "$binary" "$destination"; then
+              metadata=$(stat -c '%u:%g:%a' -- "$destination")
+              if test "$metadata" = 0:0:755; then continue; fi
+            else
+              status=$?
+              test "$status" -eq 1 || { echo "无法比较二进制 $binary: cmp=$status" >&2; exit "$status"; }
+            fi
+          fi
+          staging=$(mktemp -d "/usr/local/bin/.bmc-install.XXXXXX")
+          install -o root -g root -m 0755 -- "$binary" "$staging/$binary"
+          test ! -L "$destination" || { echo "拒绝覆盖符号链接 $destination" >&2; exit 1; }
+          test ! -e "$destination" || test -f "$destination" || { echo "目标二进制类型错误 $destination" >&2; exit 1; }
+          mv -fT -- "$staging/$binary" "$destination"
+          rmdir -- "$staging"
+          staging=''
+          echo updated
+        done
+      args:
+        chdir: "{{ docker_payload }}/docker"
+        executable: /bin/bash
+      register: docker_installed
+      changed_when: "'updated' in docker_installed.stdout_lines"
       notify: 重启 Docker
 
     - name: 创建配置和数据目录，不迁移已有数据

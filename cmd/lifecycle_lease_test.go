@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/exfly/bmc/pkg/errors"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestLifecycleLockFilesCloseOnExec(t *testing.T) {
@@ -25,6 +28,121 @@ func TestLifecycleLockFilesCloseOnExec(t *testing.T) {
 	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, lock.Fd(), syscall.F_GETFD, 0)
 	require.Zero(t, errno)
 	require.NotZero(t, flags&syscall.FD_CLOEXEC, "only the run lease may be deliberately inherited")
+}
+
+func TestLifecycleRunReleasesInheritedLeaseAfterWait(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux /proc/self/fd")
+	}
+	for _, autoRemove := range []bool{false, true} {
+		for _, code := range []int{0, 7} {
+			t.Run(strconv.FormatBool(autoRemove)+"/"+strconv.Itoa(code), func(t *testing.T) {
+				t.Parallel()
+				root := testDataRoot(t)
+				archive := dockerArchive(t, `{"Cmd":["/bin/echo"]}`)
+				bin := fixedRuntime(t, `if [ "$3" = run ]; then touch init.pid; exit `+strconv.Itoa(code)+`; fi
+ echo 'container does not exist' >&2
+ exit 1
+`)
+				var bundle string
+				command := cmd.NewRunCommand(cmd.RunDependencies{
+					Platform: "linux",
+					Runtime: func(path string) (string, error) {
+						bundle = path
+						inheritRunLease(t, bundle)
+						require.ErrorContains(t, cmd.RemoveContainer(context.Background(), bin, bundle), "active")
+						return bin, nil
+					},
+				})
+				require.NoError(t, command.Flags().Set("data-root", root))
+				command.SetOut(io.Discard)
+				command.SetErr(io.Discard)
+				command.SetArgs([]string{"--rm=" + strconv.FormatBool(autoRemove), archive})
+				err := command.Execute()
+				if code == 0 {
+					require.NoError(t, err)
+				} else {
+					require.Equal(t, code, cmd.ExitCode(err), "%v", err)
+				}
+				if autoRemove {
+					require.NoDirExists(t, bundle)
+					return
+				}
+				active, err := cmd.RunnerActive(bundle)
+				require.NoError(t, err)
+				require.False(t, active, "completed run must release the lock despite the inherited descriptor")
+				metadata, err := cmd.ReadMetadata(root, filepath.Base(bundle))
+				require.NoError(t, err)
+				require.Equal(t, "exited", metadata.Status)
+				require.Equal(t, code, metadata.ExitCode)
+				require.NoError(t, cmd.RemoveContainer(context.Background(), bin, bundle))
+			})
+		}
+	}
+}
+
+//nolint:paralleltest // 扫描并替换进程文件描述符，不能与其他测试并行。
+func TestLifecycleRunReportsLeaseUnlockFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux /proc/self/fd")
+	}
+	// 此测试只在 Linux 执行；O_PATH 描述符有效，但不允许 flock。
+	const linuxOPath = 0x200000
+	reader, err := os.OpenFile(t.TempDir(), linuxOPath, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	unlockErr := unix.Flock(int(reader.Fd()), unix.LOCK_UN)
+	require.Error(t, unlockErr)
+	bin := fixedRuntime(t, "touch init.pid\nexit 7\n")
+	command := cmd.NewRunCommand(cmd.RunDependencies{
+		Platform: "linux",
+		Runtime: func(bundle string) (string, error) {
+			entries, readErr := os.ReadDir("/proc/self/fd")
+			require.NoError(t, readErr)
+			for _, entry := range entries {
+				target, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+				if linkErr != nil || target != filepath.Join(bundle, ".lease") {
+					continue
+				}
+				fd, parseErr := strconv.Atoi(entry.Name())
+				require.NoError(t, parseErr)
+				// 用不能 flock 的有效描述符模拟解锁失败，避免关闭后被复用的裸 fd。
+				require.NoError(t, unix.Dup2(int(reader.Fd()), fd))
+				unix.CloseOnExec(fd)
+				return bin, nil
+			}
+			t.Fatal("run lease was not opened")
+			return "", nil
+		},
+	})
+	require.NoError(t, command.Flags().Set("data-root", testDataRoot(t)))
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{dockerArchive(t, `{"Cmd":["/bin/echo"]}`)})
+	err = command.Execute()
+	require.ErrorIs(t, err, unlockErr)
+	require.Equal(t, 7, cmd.ExitCode(err), "%v", err)
+}
+
+func inheritRunLease(t *testing.T, bundle string) {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	require.NoError(t, err)
+	for _, entry := range entries {
+		target, linkErr := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+		if linkErr != nil || target != filepath.Join(bundle, ".lease") {
+			continue
+		}
+		fd, parseErr := strconv.Atoi(entry.Name())
+		require.NoError(t, parseErr)
+		// 复制同一个 open-file-description，固定 fork 后、exec 关闭 CLOEXEC 前的窗口。
+		inherited, dupErr := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+		require.NoError(t, dupErr)
+		t.Cleanup(func() { require.NoError(t, unix.Close(inherited)) })
+		return
+	}
+	t.Fatal("run must hold its lease before starting the runtime")
 }
 
 func TestLifecycleRuntimeKeepsLeaseAfterBMCExit(t *testing.T) {

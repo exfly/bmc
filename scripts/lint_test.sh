@@ -11,18 +11,26 @@ mkdir -p "$repo/scripts" "$work/tools" "$work/record"
 cp "$root/scripts/lint.sh" "$repo/scripts/"
 cp "$root/.golangci.yml" "$repo/"
 printf 'source fixture\n' > "$repo/go.mod"
-export TEST_REPO="$repo" TEST_RECORD="$work/record"
+printf 'embed fixture\n' > "$repo/bindata.go"
+export TEST_REPO="$repo" TEST_RECORD="$work/record" GOFLAGS=-mod=readonly
 export PATH="$work/tools:$PATH"
 cat > "$work/tools/golangci-lint" <<'STUB'
 #!/bin/bash
 set -euo pipefail
 [[ "$PWD" == "$TEST_REPO" && "$(< go.mod)" == 'source fixture' ]]
 [[ "${GOOS:-}" == linux && "${CGO_ENABLED:-}" == 0 ]]
-[[ -f bin/runc ]]
 if [[ -n "${TEST_RUNTIME:-}" ]]; then
     [[ "$(< bin/runc)" == "$TEST_RUNTIME" ]]
+    [[ "${GOFLAGS:-}" == '-mod=readonly' ]]
 else
-    [[ ! -s bin/runc && ! -x bin/runc ]]
+    [[ ! -e bin/runc ]] || { printf '%s\n' 'lint 写入了源码 bin/runc' >&2; exit 91; }
+    [[ "${GOFLAGS:-}" == *'-mod=readonly'* && "$GOFLAGS" == *'-overlay='* ]]
+    overlay=${GOFLAGS##*-overlay=}
+    overlay=${overlay%\"}; overlay=${overlay#\"}
+    [[ -f "$overlay" ]]
+    grep -Fq "$TEST_REPO/bin/runc" "$overlay"
+    grep -Fq "$TEST_REPO/bindata.go" "$overlay"
+    printf '%s\n' "${overlay%/*}" > "$TEST_RECORD/temporary"
 fi
 printf '%s\n' "$@" >> "$TEST_RECORD/args"
 if [[ "${TEST_FAIL_TAG:-default}" == default || "$*" == *integration* ]]; then
@@ -41,13 +49,15 @@ run() {
     fi
 }
 
-# 缺目录和缺文件均在原仓库补齐，退出只删除新建的占位文件。
+# 缺目录和缺文件均只使用私有 overlay，不在源码中创建占位。
 for missing in directory file; do
+    if [[ "$missing" == file ]]; then mkdir "$repo/bin"; fi
     run 0
     printf '%s\n' run --config .golangci.yml --build-tags= ./... \
         run --config .golangci.yml --build-tags=integration ./... > "$work/expected"
     cmp "$work/expected" "$TEST_RECORD/args"
-    [[ -d "$repo/bin" && ! -e "$repo/bin/runc" ]]
+    [[ ! -e "$repo/bin/runc" && ! -e "$(< "$TEST_RECORD/temporary")" ]]
+    if [[ "$missing" == directory ]]; then [[ ! -e "$repo/bin" ]]; fi
 done
 # 默认和 integration 检查失败都清理占位文件，保留原始退出码。
 for tag in default integration; do

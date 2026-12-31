@@ -217,11 +217,35 @@ facts Ubuntu 26.04 'docker-offline-29.10.2-arm64.tar.gz' || { cat "$work/facts.l
 cat > "$work/tools/dpkg-query" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$RECORD"
-[[ "${!#}" != "${MISSING_PACKAGE:-}" ]] || exit 1
-if [[ "$*" == *'db:Status-Status'* ]]; then
-    printf '%s\n' "${UBUNTU_PACKAGES:-installed harmless}"
+[[ "${DPKG_QUERY_STATUS:-0}" == 0 ]] || { printf 'dpkg-query fixture error\n' >&2; exit "$DPKG_QUERY_STATUS"; }
+if [[ "$*" == *'${Package}'* ]]; then
+    for package in iptables nftables iproute2 kmod; do
+        [[ "$package" != "${MISSING_PACKAGE:-}" ]] || continue
+        status='install ok installed'
+        [[ "$package" != "${UNCONFIGURED_PACKAGE:-}" ]] || status="${PACKAGE_STATUS:-install ok unpacked}"
+        if [[ "$*" == *'db:Status-Status'* ]]; then
+            printf '%s %s\n' "${status##* }" "$package"
+        else
+            printf '%s %s\n' "$status" "$package"
+        fi
+    done
+    for ((index=0; index<${EXTRA_PACKAGES:-0}; index++)); do
+        printf 'install ok installed harmless-%s\n' "$index"
+    done
+    if [[ -n "${UBUNTU_PACKAGES:-}" ]]; then
+        if [[ "$*" == *'db:Status-Status'* ]]; then
+            printf '%s\n' "$UBUNTU_PACKAGES"
+        else
+            printf 'install ok %s\n' "$UBUNTU_PACKAGES"
+        fi
+    fi
 else
-    printf 'install ok installed\n'
+    [[ "${!#}" != "${MISSING_PACKAGE:-}" ]] || exit 1
+    if [[ "${!#}" == "${UNCONFIGURED_PACKAGE:-}" ]]; then
+        printf '%s\n' "${PACKAGE_STATUS:-install ok unpacked}"
+    else
+        printf 'install ok installed\n'
+    fi
 fi
 SH
 cat > "$work/tools/iptables" <<'SH'
@@ -247,10 +271,25 @@ chmod +x "$work/tools/"*
 export PATH="$work/tools:$PATH" RECORD="$work/record"
 : > "$RECORD"
 bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || { cat "$work/ubuntu.log"; fail 'Ubuntu 完整依赖应通过'; }
+[[ $(wc -l < "$RECORD") -eq 1 ]] || fail 'Ubuntu 应只查询一次 dpkg-query'
 for package in iptables nftables iproute2 kmod; do
-    grep -Fq "$package" "$RECORD" || fail "没有检查 Ubuntu 软件包 $package"
     if MISSING_PACKAGE="$package" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "接受缺包 $package"; fi
     grep -Fq "$package" "$work/ubuntu.log" || { cat "$work/ubuntu.log"; fail '缺包没有明确错误'; }
+    for status in 'install ok unpacked' 'install ok half-configured' 'deinstall ok installed' 'install reinstreq installed'; do
+        if UNCONFIGURED_PACKAGE="$package" PACKAGE_STATUS="$status" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "接受未正确安装依赖 $package: $status"; fi
+        grep -Fq "$package" "$work/ubuntu.log" || fail '依赖状态错误不明确'
+    done
+done
+for status in 1 2; do
+    if DPKG_QUERY_STATUS="$status" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "忽略 dpkg-query 退出码 $status"; fi
+    grep -Fq 'dpkg-query fixture error' "$work/ubuntu.log" || fail '丢失 dpkg-query 错误'
+done
+EXTRA_PACKAGES=10000 bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || fail '大量已安装软件包导致依赖误判'
+for package in not-docker-ce libmoby libcontainerd iptables-extra nftables-extra iproute2-extra kmod-extra; do
+    UBUNTU_PACKAGES="installed $package" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1 || fail "误判冲突包 $package"
+done
+for package in iptables nftables iproute2 kmod; do
+    if MISSING_PACKAGE="$package" UBUNTU_PACKAGES="installed $package-extra" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "用相似包名替代依赖 $package"; fi
 done
 for package in docker-ce moby-engine containerd.io; do
     if UBUNTU_PACKAGES="installed $package" bash "$work/ubuntu.sh" > "$work/ubuntu.log" 2>&1; then fail "接受 Ubuntu 冲突包 $package"; fi
