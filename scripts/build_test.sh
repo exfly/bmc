@@ -80,7 +80,7 @@ printf 'module fixture\n\ngo 1.26.7\n' > "$work/repo/go.mod"
 for entry in build bake release; do
     for value in default '' custom; do
         unset GOPROXY GOSUMDB GITHUB_RELEASE_PROXY_PREFIX ALPINE_MIRROR
-        proxy=https://goproxy.cn,direct sum=sum.golang.google.cn prefix=https://gh-proxy.org/ alpine=https://dl-cdn.alpinelinux.org/alpine
+        proxy=https://goproxy.cn,direct sum=sum.golang.google.cn prefix=https://gh-proxy.org/ alpine=https://mirrors.tuna.tsinghua.edu.cn/alpine
         if [[ "$value" != default ]]; then
             export GOPROXY=$value GOSUMDB=$value GITHUB_RELEASE_PROXY_PREFIX=$value
             proxy=$value sum=$value prefix=$value
@@ -111,6 +111,7 @@ done
 ! grep -q '^# syntax=' "$root/Dockerfile"
 grep -Fxq 'FROM ${BMC_DOCKER_REGISTRY%/}/library/alpine:edge' "$root/Dockerfile"
 grep -Fq 'ENV GOPROXY=${GOPROXY} GOSUMDB=${GOSUMDB}' "$root/Dockerfile"
+grep -Fxq 'ARG ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine' "$root/Dockerfile"
 mirror_run=$(awk '/^RUN .*ALPINE_MIRROR/ { printing=1 } printing { print; if ($0 !~ /\\$/) exit }' "$root/Dockerfile")
 [[ -n "$mirror_run" ]]
 mirror_run=${mirror_run#RUN }

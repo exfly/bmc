@@ -9,16 +9,25 @@ on:
   pull_request:
     branches: [ main ]
 
+env:
+  GOPROXY: https://proxy.golang.org,direct
+  GOSUMDB: sum.golang.org
+  DOCKER_REGISTRY: docker.io
+  GITHUB_RELEASE_PROXY_PREFIX: ''
+  ALPINE_MIRROR: https://dl-cdn.alpinelinux.org/alpine
+  DEBIAN_MIRROR: https://deb.debian.org/debian
+  DEBIAN_SECURITY_MIRROR: https://deb.debian.org/debian-security
+  DOCKER_STATIC_MIRROR: https://download.docker.com/linux/static/stable
+  ROCKY_MIRROR: https://dl.rockylinux.org/pub/rocky
+  ROCKY_FALLBACK_MIRROR: https://dl.rockylinux.org/pub/rocky
+  LIMA_ROCKY_IMAGE_BASE_URL: https://dl.rockylinux.org/pub/rocky
+  LIMA_UBUNTU_IMAGE_BASE_URL: https://cloud-images.ubuntu.com/releases
+
 jobs:
   test:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      GOPROXY: https://proxy.golang.org,direct
-      GOSUMDB: sum.golang.org
-      DOCKER_REGISTRY: docker.io
-      GITHUB_RELEASE_PROXY_PREFIX: ''
     steps:
     - uses: actions/checkout@v7
     - name: Initialize cache directories
@@ -43,12 +52,9 @@ jobs:
         path: ${{ runner.temp }}/bmc-cache
         key: integration-${{ runner.os }}-${{ runner.arch }}-official-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'trusted' }}-${{ hashFiles('tools/runc/go.mod', 'go.mod', 'go.sum', 'scripts/download-runc.sh', 'scripts/test-integration.sh') }}
     - name: Test entrypoint scripts
-      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/faker-linux_test.sh && bash scripts/build_test.sh && bash scripts/dependencies_test.sh && bash scripts/lint_test.sh && bash scripts/ci_test.sh && bash scripts/limacli_test.sh
+      run: bash scripts/test_test.sh && bash scripts/run_test.sh && bash scripts/test-integration_test.sh && bash scripts/faker-linux_test.sh && bash scripts/build_test.sh && bash scripts/dependencies_test.sh && bash scripts/download-runc_test.sh && bash scripts/lint_test.sh && bash scripts/ci_test.sh && bash scripts/limacli_test.sh
     - name: Run CI checks
       timeout-minutes: 20
-      env:
-        GITHUB_RELEASE_PROXY_PREFIX: ''
-        DOCKER_REGISTRY: docker.io
       run: |
         mkdir -p "$BMC_RUNC_CACHE_DIR" "$BMC_IMAGE_CACHE_DIR"
         trap 'sudo chown -hR "$(id -u):$(id -g)" "$RUNNER_TEMP/bmc-cache"' EXIT
@@ -73,10 +79,6 @@ jobs:
     permissions:
       contents: write
     env:
-      GOPROXY: https://proxy.golang.org,direct
-      GOSUMDB: sum.golang.org
-      DOCKER_REGISTRY: docker.io
-      GITHUB_RELEASE_PROXY_PREFIX: ''
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
       # DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       # DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

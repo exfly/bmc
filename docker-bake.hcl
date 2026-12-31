@@ -23,7 +23,7 @@ variable "GITHUB_RELEASE_PROXY_PREFIX" {
 }
 
 variable "ALPINE_MIRROR" {
-  default = "https://dl-cdn.alpinelinux.org/alpine"
+  default = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
   validation {
     condition = ALPINE_MIRROR != ""
     error_message = "ALPINE_MIRROR must not be empty"

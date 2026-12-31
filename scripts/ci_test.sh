@@ -160,22 +160,13 @@ if ! awk '
     exit 1
 fi
 test_job=$(awk '/^  [[:alnum:]_-]+:/ { job = $1 } job == "test:" { print }' "$workflow")
-for script in test_test run_test test-integration_test faker-linux_test build_test dependencies_test lint_test ci_test limacli_test; do
+for script in test_test run_test test-integration_test faker-linux_test build_test dependencies_test download-runc_test lint_test ci_test limacli_test; do
     grep -Fq "bash scripts/$script.sh" <<< "$test_job"
 done
 grep -Fq 'bash scripts/ci.sh' "$workflow"
 grep -Fq 'timeout-minutes: 20' "$workflow"
 grep -Fq "GITHUB_RELEASE_PROXY_PREFIX: ''" "$workflow"
 grep -Fq 'DOCKER_REGISTRY: docker.io' "$workflow"
-if ! awk '
-    /^  build:/ { build = 1 }
-    build && /^    steps:/ { exit }
-    build && /^      DOCKER_REGISTRY: docker.io$/ { found = 1 }
-    END { exit !found }
-' "$workflow"; then
-    printf '%s\n' 'build job 必须显式设置 DOCKER_REGISTRY: docker.io' >&2
-    exit 1
-fi
 for script in test_test run_test test-integration_test lint_test ci_test; do
     grep -Fq "bash scripts/$script.sh" "$workflow"
 done
@@ -183,10 +174,20 @@ if grep -Eq 'run:.*(sudo|go build|go vet|scripts/lint.sh|scripts/test.sh|scripts
     printf '%s\n' 'workflow 不应重复入口内部检查或提权' >&2
     exit 1
 fi
-# 两个 job 都使用官方源，PR 缓存按信任域隔离。
+# 公共 env 覆盖全部 job，job 和 step 不能重复覆盖源配置。
+shared_env=$(awk '/^env:/ { active=1; next } active && /^[^ ]/ { exit } active { print }' "$workflow")
 for setting in 'GOPROXY: https://proxy.golang.org,direct' 'GOSUMDB: sum.golang.org' \
-    'DOCKER_REGISTRY: docker.io' "GITHUB_RELEASE_PROXY_PREFIX: ''"; do
-    [[ "$(grep -Fc "$setting" "$workflow")" -ge 2 ]]
+    'DOCKER_REGISTRY: docker.io' "GITHUB_RELEASE_PROXY_PREFIX: ''" \
+    'ALPINE_MIRROR: https://dl-cdn.alpinelinux.org/alpine' \
+    'DEBIAN_MIRROR: https://deb.debian.org/debian' \
+    'DEBIAN_SECURITY_MIRROR: https://deb.debian.org/debian-security' \
+    'ROCKY_MIRROR: https://dl.rockylinux.org/pub/rocky' \
+    'ROCKY_FALLBACK_MIRROR: https://dl.rockylinux.org/pub/rocky' \
+    'DOCKER_STATIC_MIRROR: https://download.docker.com/linux/static/stable' \
+    'LIMA_ROCKY_IMAGE_BASE_URL: https://dl.rockylinux.org/pub/rocky' \
+    'LIMA_UBUNTU_IMAGE_BASE_URL: https://cloud-images.ubuntu.com/releases'; do
+    grep -Fxq "  $setting" <<< "$shared_env"
+    [[ "$(grep -Fc "$setting" "$workflow")" == 1 ]]
 done
 # job env 不支持 runner 上下文；缓存变量必须在 checkout 后、缓存和检查前初始化。
 if ! awk '

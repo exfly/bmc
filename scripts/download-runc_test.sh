@@ -81,24 +81,26 @@ for arch in amd64 arm64; do
         GITHUB_RELEASE_PROXY_PREFIX=https://mirror/ API_FAIL=1 DOWNLOAD_FAIL=1 bash "$work/repo/scripts/download-runc.sh" "$arch"
         [[ ! -e "$RECORD.urls" && "$(< "$work/repo/bin/runc")" == runtime && -x "$work/repo/bin/runc" ]]
     done
+    # 默认国内代理不能复用自定义来源的摘要，但可检查已有目标。
     bash "$work/repo/scripts/download-runc.sh" "$arch"
+    grep -Fxq 'https://gh-proxy.org/https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1' "$RECORD.urls"
+    if grep -q releases/download "$RECORD.urls"; then exit 1; fi
+    rm -f "$work/repo/bin/runc" "$RECORD.urls"
+    bash "$work/repo/scripts/download-runc.sh" "$arch"
+    grep -Fxq "https://gh-proxy.org/https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$RECORD.urls"
+    rm -f "$RECORD.urls"
+    GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/ API_FAIL=1 DOWNLOAD_FAIL=1 bash "$work/repo/scripts/download-runc.sh" "$arch"
+    [[ ! -e "$RECORD.urls" ]]
+    # 显式空前缀使用独立直连缓存，不得混用默认代理缓存。
+    GITHUB_RELEASE_PROXY_PREFIX= bash "$work/repo/scripts/download-runc.sh" "$arch"
     grep -Fxq 'https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.1' "$RECORD.urls"
     if grep -q releases/download "$RECORD.urls"; then exit 1; fi
-    for prefix in unset ''; do
-        rm -f "$work/repo/bin/runc" "$RECORD.urls"
-        if [[ "$prefix" == unset ]]; then
-            bash "$work/repo/scripts/download-runc.sh" "$arch"
-        else
-            GITHUB_RELEASE_PROXY_PREFIX= API_FAIL=1 DOWNLOAD_FAIL=1 bash "$work/repo/scripts/download-runc.sh" "$arch"
-        fi
-        if [[ "$prefix" == unset ]]; then
-            if grep -q api.github.com "$RECORD.urls"; then exit 1; fi
-            grep -Fxq "https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$RECORD.urls"
-        else
-            [[ ! -e "$RECORD.urls" ]]
-        fi
-        [[ "$(< "$work/repo/bin/runc")" == runtime && -x "$work/repo/bin/runc" ]]
-    done
+    rm -f "$work/repo/bin/runc" "$RECORD.urls"
+    GITHUB_RELEASE_PROXY_PREFIX= bash "$work/repo/scripts/download-runc.sh" "$arch"
+    grep -Fxq "https://github.com/opencontainers/runc/releases/download/v1.6.1/runc.$arch" "$RECORD.urls"
+    rm -f "$work/repo/bin/runc" "$RECORD.urls"
+    GITHUB_RELEASE_PROXY_PREFIX= API_FAIL=1 DOWNLOAD_FAIL=1 bash "$work/repo/scripts/download-runc.sh" "$arch"
+    [[ ! -e "$RECORD.urls" && "$(< "$work/repo/bin/runc")" == runtime && -x "$work/repo/bin/runc" ]]
 done
 # HTTP 错误必须保留原因、隐藏凭据，并在失败后清理且不发布运行时。
 for stage in metadata binary; do
@@ -141,8 +143,8 @@ rm -rf "$BMC_RUNC_CACHE_DIR"
 rm -f "$work/repo/bin/runc" "$RECORD.urls"
 printf 'module fixture\nrequire github.com/opencontainers/runc v1.6.2\n' > "$work/repo/tools/runc/go.mod"
 API_TAG=v1.6.2 bash "$work/repo/scripts/download-runc.sh" amd64
-grep -Fxq 'https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.2' "$RECORD.urls"
-grep -Fxq 'https://github.com/opencontainers/runc/releases/download/v1.6.2/runc.amd64' "$RECORD.urls"
+grep -Fxq 'https://gh-proxy.org/https://api.github.com/repos/opencontainers/runc/releases/tags/v1.6.2' "$RECORD.urls"
+grep -Fxq 'https://gh-proxy.org/https://github.com/opencontainers/runc/releases/download/v1.6.2/runc.amd64' "$RECORD.urls"
 printf 'module fixture\nrequire github.com/opencontainers/runc v1.6.1\n' > "$work/repo/tools/runc/go.mod"
 # 验证失败不能覆盖已有运行时，也不能留下临时文件。
 printf existing > "$work/repo/bin/runc"

@@ -9,7 +9,7 @@ while [[ "$DOCKER_REGISTRY" == */ ]]; do DOCKER_REGISTRY=${DOCKER_REGISTRY%/}; d
 export GOPROXY=${GOPROXY-https://goproxy.cn,direct}
 export GOSUMDB=${GOSUMDB-sum.golang.google.cn}
 export GITHUB_RELEASE_PROXY_PREFIX=${GITHUB_RELEASE_PROXY_PREFIX-https://gh-proxy.org/}
-export ALPINE_MIRROR=${ALPINE_MIRROR-https://dl-cdn.alpinelinux.org/alpine}
+export ALPINE_MIRROR=${ALPINE_MIRROR-https://mirrors.tuna.tsinghua.edu.cn/alpine}
 [[ -n "$ALPINE_MIRROR" ]] || { printf 'ALPINE_MIRROR 不能为空\n' >&2; exit 1; }
 cd "$root"
 exec docker buildx bake "$@"

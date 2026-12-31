@@ -19,15 +19,22 @@ export PATH="$work/bin:$PATH"
 failures=0
 fail() { printf '%s\n' "$*" >&2; failures=$((failures + 1)); }
 
+unset LIMA_ROCKY_IMAGE_BASE_URL LIMA_UBUNTU_IMAGE_BASE_URL
 for cwd in "$root" "$work/other cwd"; do
     for choice in default rocky10 ubuntu2604; do
         config=lima-rocky-10.yaml
+        original='https://dl[.]rockylinux[.]org/pub/rocky'
+        base=https://mirrors.aliyun.com/rockylinux
         args=()
         if [[ "$choice" != default ]]; then args=("$choice"); fi
-        if [[ "$choice" == ubuntu2604 ]]; then config=lima-ubuntu-26.04.yaml; fi
+        if [[ "$choice" == ubuntu2604 ]]; then
+            config=lima-ubuntu-26.04.yaml
+            original='https://cloud-images[.]ubuntu[.]com/releases'
+            base=https://mirrors.nju.edu.cn/ubuntu-cloud-images/releases
+        fi
         status=0
         (cd "$cwd" && bash "$root/limacli.sh" ${args[@]+"${args[@]}"}) > "$work/output" 2>&1 || status=$?
-        printf '%s\n' "$root" start --param "project=$root" "./$config" > "$work/expected"
+        printf '%s\n' "$root" start --param "project=$root" --set ".images[].location |= sub(\"^$original/\"; \"$base/\")" "./$config" > "$work/expected"
         if [[ "$status" != 0 ]] || ! cmp -s "$work/expected" "$RECORD"; then
             fail "选择失败：${choice}，调用目录 ${cwd}，退出码 $status"
         fi
@@ -60,6 +67,10 @@ for choice in rocky10 ubuntu2604; do
         printf '%s\n' "$root" start --param "project=$root" --set ".images[].location |= sub(\"^$original/\"; \"$trimmed/\")" "./$config" > "$work/expected"
         [[ "$status" == 0 ]] && cmp -s "$work/expected" "$RECORD" || fail "镜像源没有安全传给 --set：$choice $base"
     done
+    official=${original//\[.\]/.}
+    env "$variable=$official" bash "$root/limacli.sh" "$choice" > "$work/output" 2>&1
+    printf '%s\n' "$root" start --param "project=$root" "./$config" > "$work/expected"
+    cmp -s "$work/expected" "$RECORD" || fail "官方覆盖不应添加 --set：$choice"
     for invalid in '' http://mirror.example https:// 'https://mirror.example/$(touch bad)' 'https://mirror.example/" | .cpus = 99 | "' $'https://mirror.example/\nextra' 'https://mirror.example/?query'; do
         rm -f "$RECORD"
         status=0

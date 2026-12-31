@@ -38,9 +38,11 @@ run() {
 }
 unset DOCKER_REGISTRY DOCKER_STATIC_MIRROR ROCKY_MIRROR ROCKY_FALLBACK_MIRROR DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR
 run
-for expected in docker.1ms.run/library/rockylinux:10.3 https://mirrors.aliyun.com/rockylinux https://dl.rockylinux.org/pub/rocky; do
+for expected in docker.1ms.run/library/rockylinux:10.3 https://mirrors.aliyun.com/rockylinux; do
     grep -Fxq -- "$expected" "$RECORD" || { cat "$work/output"; fail "默认参数未进入 Rocky 容器：$expected"; }
 done
+[[ "$(grep -Fxc https://mirrors.aliyun.com/rockylinux "$RECORD")" == 2 ]] || fail 'Rocky 主源与回退默认值不一致'
+grep -Fxq 'rocky_fallback_mirror=${4-https://mirrors.aliyun.com/rockylinux}' "$CONTAINER_SCRIPT" || fail '容器内回退默认值未更新'
 DOCKER_REGISTRY='' run
 grep -Fxq docker.1ms.run/library/rockylinux:10.3 "$RECORD" || fail 'registry 显式空值没有使用国内默认'
 for variable in DOCKER_STATIC_MIRROR ROCKY_MIRROR ROCKY_FALLBACK_MIRROR DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR; do
@@ -62,6 +64,10 @@ grep -Fq '"$rocky_fallback_mirror/$releasever/BaseOS/$arch/os/Packages/k/$packag
 # runtime 仍从 stdin 构建，不得改成目录 context。
 script=${script%main \"\$@\"*}
 printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; build_runtime' > "$package"
+run
+for expected in DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian DEBIAN_SECURITY_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/debian-security; do
+    grep -Fxq -- "$expected" "$RECORD" || fail "runtime 缺少国内默认源：$expected"
+done
 export DEBIAN_MIRROR='https://apt.example/debian///' DEBIAN_SECURITY_MIRROR='https://security.example/debian-security///'
 run
 for expected in --build-arg DOCKER_REGISTRY=registry.example:5000 DEBIAN_MIRROR=https://apt.example/debian DEBIAN_SECURITY_MIRROR=https://security.example/debian-security -; do
@@ -73,4 +79,19 @@ export DOCKER_STATIC_MIRROR='https://static.example/docker///'
 run
 case "$(uname -m)" in aarch64|arm64) rpm_arch=aarch64 ;; *) rpm_arch=x86_64 ;; esac
 grep -Fxq "https://static.example/docker/$rpm_arch/docker-29.10.2.tgz" "$RECORD" || fail '静态包丢失源、版本或架构'
+export DOCKER_STATIC_MIRROR='https://download.docker.com/linux/static/stable'
+export DOCKER_REGISTRY=docker.io ROCKY_MIRROR='https://dl.rockylinux.org/pub/rocky' ROCKY_FALLBACK_MIRROR='https://dl.rockylinux.org/pub/rocky'
+export DEBIAN_MIRROR='https://deb.debian.org/debian' DEBIAN_SECURITY_MIRROR='https://deb.debian.org/debian-security'
+rmdir "$work/bundle" "$work/check"
+run
+grep -Fxq "https://download.docker.com/linux/static/stable/$rpm_arch/docker-29.10.2.tgz" "$RECORD" || fail '静态包未使用官方源'
+printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; prepare_rpms' > "$package"
+run
+grep -Fxq docker.io/library/rockylinux:10.3 "$RECORD" || fail 'Rocky 未使用官方镜像'
+[[ "$(grep -Fxc https://dl.rockylinux.org/pub/rocky "$RECORD")" == 2 ]] || fail 'Rocky 主源与回退源未使用官方值'
+printf '%s\n' "$script" 'check_prerequisites' 'work=$TEST_WORK; staging=$TEST_WORK/staging; build_runtime' > "$package"
+run
+for expected in DOCKER_REGISTRY=docker.io DEBIAN_MIRROR=https://deb.debian.org/debian DEBIAN_SECURITY_MIRROR=https://deb.debian.org/debian-security; do
+    grep -Fxq -- "$expected" "$RECORD" || fail "runtime 未使用官方源：$expected"
+done
 printf '%s\n' 'ansible-docker 源参数 mock 测试通过'

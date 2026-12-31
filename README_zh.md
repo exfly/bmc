@@ -88,24 +88,25 @@ Bake 默认使用 `VERSION=dev`，可用 `VERSION=v1.0.0 bash scripts/build.sh` 
 | 变量 | 默认值或用途 |
 | --- | --- |
 | `DOCKER_REGISTRY` | `docker.1ms.run`；设为 `docker.io` 直连，空值使用默认值 |
-| `GITHUB_RELEASE_PROXY_PREFIX` | 开发构建入口默认 `https://gh-proxy.org/`；空值直连；直接调用下载脚本默认直连 |
-| `ALPINE_MIRROR` | 主构建默认 `https://dl-cdn.alpinelinux.org/alpine`；直接构建 `Dockerfile.example` 默认清华源，Make 入口默认传入官方源 |
-| `DEBIAN_MIRROR`、`DEBIAN_SECURITY_MIRROR` | Ansible runtime 的 Debian 主源和 security 源，默认官方源 |
+| `GITHUB_RELEASE_PROXY_PREFIX` | 构建入口和独立下载脚本默认 `https://gh-proxy.org/`；显式空值直连。这是第三方下载代理 |
+| `ALPINE_MIRROR` | 构建入口和两个 Dockerfile 默认 `https://mirrors.tuna.tsinghua.edu.cn/alpine` |
+| `DEBIAN_MIRROR`、`DEBIAN_SECURITY_MIRROR` | Ansible runtime 默认 `https://mirrors.tuna.tsinghua.edu.cn/debian` 和 `https://mirrors.tuna.tsinghua.edu.cn/debian-security` |
 | `DOCKER_STATIC_MIRROR` | Docker 静态包源，默认 `https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/static/stable` |
-| `ROCKY_MIRROR`、`ROCKY_FALLBACK_MIRROR` | Rocky RPM 源和精确内核包回退源，默认阿里源和官方源 |
-| `LIMA_ROCKY_IMAGE_BASE_URL`、`LIMA_UBUNTU_IMAGE_BASE_URL` | 通过 `bash limacli.sh [rocky10\|ubuntu2604]` 启动时使用的 cloud image 基地址，默认官方源；直接使用 YAML 不读取环境变量 |
+| `ROCKY_MIRROR`、`ROCKY_FALLBACK_MIRROR` | Rocky RPM 主源和精确内核包回退源，均默认 `https://mirrors.aliyun.com/rockylinux` |
+| `LIMA_ROCKY_IMAGE_BASE_URL`、`LIMA_UBUNTU_IMAGE_BASE_URL` | 通过 `bash limacli.sh [rocky10\|ubuntu2604]` 启动时，分别默认 `https://mirrors.aliyun.com/rockylinux` 和 `https://mirrors.nju.edu.cn/ubuntu-cloud-images/releases`；直接使用 YAML 仍是官方模板，不读取环境变量 |
 | `BMC_RUNC_CACHE_DIR` | 下载脚本默认 `${XDG_CACHE_HOME:-$HOME/.cache}/bmc/runc`；macOS 集成测试默认用 Docker 卷 `bmc-runc-cache`，容器内为 `/tmp/runc-cache` |
 | `BMC_IMAGE_CACHE_DIR` | 集成镜像归档缓存，默认 `${XDG_CACHE_HOME:-$HOME/.cache}/bmc/images`；提供 `IMAGE_TAR` 时不使用 |
 
 新增的源基地址变量不能设为空值。修改源不会关闭 SHA-256、APT/RPM 签名或 TLS 检查。安装阶段仍使用离线材料，不给目标 Docker 自动添加公共 registry mirror。
 
 ```sh
-# 国内构建，按当前网络选择源。
-ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine bash scripts/build.sh
+# 本地默认国内源。
+bash scripts/build.sh
 
-# 官方源构建，与 GitHub CI 使用相同下载策略。
+# 官方源构建，与 GitHub CI 的构建下载策略相同。
 DOCKER_REGISTRY=docker.io GOPROXY=https://proxy.golang.org,direct \
-  GOSUMDB=sum.golang.org GITHUB_RELEASE_PROXY_PREFIX='' bash scripts/build.sh
+  GOSUMDB=sum.golang.org GITHUB_RELEASE_PROXY_PREFIX='' \
+  ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine bash scripts/build.sh
 ```
 
 runc 缓存绑定版本、架构和下载来源；使用缓存时仍检查二进制摘要。缓存摘要沿用首次获取时的信任策略，离线命中不代表重新向上游确认。需要刷新时可换用一个新的私有 `BMC_RUNC_CACHE_DIR`，不要修改摘要来跳过检查。

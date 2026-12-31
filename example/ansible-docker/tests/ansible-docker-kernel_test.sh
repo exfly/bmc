@@ -54,9 +54,13 @@ for RPM_ARCH in aarch64 x86_64; do
     grep -Fq "kernel-modules-extra-$target" "$RECORD" || fail '没有优先下载精确目标版本'
     ! grep -q repoquery "$RECORD" || fail '指定目标仍然查询 latest'
     ! grep -q '^curl ' "$RECORD" || fail '精确下载成功仍然使用直链'
-    EXACT_STATUS=1 run "$target" || { cat "$work/output"; fail '官方直链回退失败'; }
+    EXACT_STATUS=1 run "$target" || { cat "$work/output"; fail '国内直链回退失败'; }
     for package in kernel-modules kernel-modules-extra; do
-        grep -Fq "https://dl.rockylinux.org/pub/rocky/10.3/BaseOS/$RPM_ARCH/os/Packages/k/$package-$target.rpm" "$RECORD" || fail "缺少官方精确版本直链 $package"
+        grep -Fq "https://mirrors.aliyun.com/rockylinux/10.3/BaseOS/$RPM_ARCH/os/Packages/k/$package-$target.rpm" "$RECORD" || fail "缺少国内精确版本直链 $package"
+    done
+    EXACT_STATUS=1 run "$target" https://dl.rockylinux.org/pub/rocky https://dl.rockylinux.org/pub/rocky || fail '官方覆盖回退失败'
+    for package in kernel-modules kernel-modules-extra; do
+        grep -Fq "https://dl.rockylinux.org/pub/rocky/10.3/BaseOS/$RPM_ARCH/os/Packages/k/$package-$target.rpm" "$RECORD" || fail "缺少官方覆盖精确版本直链 $package"
     done
     EXACT_STATUS=1 run "$target" https://rpm.example https://fallback.example/path%20name+extra || fail '自定义文件源回退失败'
     for package in kernel-modules kernel-modules-extra; do

@@ -22,11 +22,11 @@ cd "$(dirname "$0")"
 case "$config" in
     lima-rocky-10.yaml)
         variable=LIMA_ROCKY_IMAGE_BASE_URL
-        base=${LIMA_ROCKY_IMAGE_BASE_URL-https://dl.rockylinux.org/pub/rocky}
+        base=${LIMA_ROCKY_IMAGE_BASE_URL-https://mirrors.aliyun.com/rockylinux}
         original='https://dl[.]rockylinux[.]org/pub/rocky' ;;
     lima-ubuntu-26.04.yaml)
         variable=LIMA_UBUNTU_IMAGE_BASE_URL
-        base=${LIMA_UBUNTU_IMAGE_BASE_URL-https://cloud-images.ubuntu.com/releases}
+        base=${LIMA_UBUNTU_IMAGE_BASE_URL-https://mirrors.nju.edu.cn/ubuntu-cloud-images/releases}
         original='https://cloud-images[.]ubuntu[.]com/releases' ;;
 esac
 [[ "$base" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.:-]*(/[a-zA-Z0-9._~%+/-]*)?$ ]] || {

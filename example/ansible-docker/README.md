@@ -26,6 +26,10 @@ Docker 固定为 29.10.2。2026-12-30 检查时，这是[官方最新稳定版](
 bash example/ansible-docker/package.sh
 ```
 
+本地默认从清华镜像下载 Debian 包和 Docker 静态包，Rocky RPM 主源和精确内核包回退源均使用阿里镜像。各源可用环境变量覆盖，见[下载源配置](../../README_zh.md#下载源配置)；修改源不关闭摘要、签名或 TLS 检查。用 `bash limacli.sh [rocky10|ubuntu2604]` 启动 Lima 时默认使用国内镜像，直接运行 YAML 仍使用官方模板。
+
+GitHub Actions 全部 job 显式使用官方源，example job 只跑无 VM 回归，不代表本地真实 VM 安装验收。
+
 ## 原生 nftables 网络
 
 `daemon.json` 设置 `firewall-backend=nftables`，Docker 使用原生 nftables，不要求 iptables 使用 nf_tables 后端。两平台保留 iptables 工具，用于检查已有转发规则；Rocky 继续使用离线 RPM，Ubuntu 只检查已安装依赖，不运行 APT。安装前检查 bridge、veth、连接跟踪和 nft NAT 等内核模块，不升级内核。

@@ -19,7 +19,7 @@ ARG TARGETARCH
 ARG VERSION=dev
 ARG GITHUB_RELEASE_PROXY_PREFIX=https://gh-proxy.org/
 
-ARG ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
+ARG ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine
 RUN test -n "$ALPINE_MIRROR" || { printf 'ALPINE_MIRROR 不能为空\n' >&2; exit 1; }; \
     mirror=${ALPINE_MIRROR%/}; export mirror; \
     awk '{ if (match($0, /^https?:\/\/dl-cdn[.]alpinelinux[.]org\/alpine/)) $0 = ENVIRON["mirror"] substr($0, RLENGTH + 1); print }' /etc/apk/repositories > /tmp/repositories \
