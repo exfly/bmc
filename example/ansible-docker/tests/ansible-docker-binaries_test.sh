@@ -3,7 +3,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+fail() { [[ ! -f "$work/output" ]] || cat "$work/output" >&2; printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # 执行正式任务的 shell，只替换目标目录和系统元数据命令。
 active=false shell=false
 while IFS= read -r line; do
@@ -110,6 +110,13 @@ SH
 fi
 export DEST="$work/destination with spaces" RECORD="$work/record" METADATA="$work/metadata"
 mkdir -p "$DEST" "$METADATA" "$work/payload with spaces/docker" "$work/bin"
+# 正式 Linux shell 需要 mv -T，mock 使用宿主已有 GNU 工具，保留目录竞争检查。
+gnu_mv=$(command -v mv)
+if ! "$gnu_mv" --version 2>/dev/null | grep -Fq 'GNU coreutils'; then
+    gnu_mv=$(command -v gmv || true)
+fi
+[[ -n "$gnu_mv" ]] && "$gnu_mv" --version 2>/dev/null | grep -Fq 'GNU coreutils' || fail '缺少用于二进制安装 mock 测试的 GNU mv 或 gmv'
+ln -s "$gnu_mv" "$work/bin/mv"
 binaries=(containerd containerd-shim-runc-v2 ctr docker docker-init docker-proxy dockerd runc)
 for binary in "${binaries[@]}"; do printf 'fixture %s\n' "$binary" > "$work/payload with spaces/docker/$binary"; done
 printf unexpected > "$work/payload with spaces/docker/unexpected"
