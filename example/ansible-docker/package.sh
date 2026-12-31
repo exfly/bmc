@@ -314,13 +314,26 @@ cache_input() {
     # 排除项与项目 .dockerignore 相同；嵌套同名目录仍可能是 go:embed 输入。
     find -L "$project" \( -path "$project/.git" -o -path "$project/tmp" -o -path "$root/artifacts" \) -prune -o \( -type f -o -type l \) -print0 > "$work/cache-files" || return 1
     LC_ALL=C sort -z "$work/cache-files" > "$work/cache-files-sorted" || return 1
-    while IFS= read -r -d '' item; do
-        printf '%s\0' "${item#"$project/"}"
-        stat -c %a "$item" 2>/dev/null || stat -f %Lp "$item" || return 1
-        if [[ -L "$item" ]]; then readlink "$item" || return 1; fi
-        [[ -f "$item" ]] || return 1
-        shasum -a 256 "$item" || return 1
-    done < "$work/cache-files-sorted"
+    local modes sums mode sum i
+    local -a items
+    while :; do
+        items=()
+        for ((i=0; i<64; i++)); do
+            IFS= read -r -d '' item || break
+            [[ -f "$item" ]] || return 1
+            items+=("$item")
+        done
+        [[ ${#items[@]} -gt 0 ]] || break
+        modes=$(stat -c %a "${items[@]}" 2>/dev/null) || modes=$(stat -f %Lp "${items[@]}") || return 1
+        sums=$(shasum -a 256 "${items[@]}") || return 1
+        for item in "${items[@]}"; do
+            IFS= read -r mode <&3 || return 1
+            IFS= read -r sum <&4 || return 1
+            printf '%s\0%s\n' "${item#"$project/"}" "$mode" || return 1
+            if [[ -L "$item" ]]; then readlink "$item" || return 1; fi
+            printf '%s\n' "$sum" || return 1
+        done 3<<< "$modes" 4<<< "$sums" || return 1
+    done < "$work/cache-files-sorted" || return 1
 }
 
 cache_manifest() {
